@@ -33,7 +33,8 @@ import requests
 from scriptit_cli.analytics import analytics
 from scriptit_cli.client import detect_client
 from scriptit_cli.config import _config_dir
-from scriptit_cli.output import emit, fail, note, warn
+from scriptit_cli.output import emit, fail, fail_with, note, warn
+from scriptit_cli.remote import api_refusal
 from scriptit_cli.remote_auth import (
     RemoteAuthError,
     credentials_path,
@@ -260,7 +261,7 @@ def _verify_stored_login(api_url: str, creds: Dict[str, Any], profile: Optional[
         return
     if resp.status_code != 200:
         delete_credentials(profile=creds.get("profile") or profile)
-        fail(f"backend rejected the new credential ({resp.status_code}): {resp.text[:200]}")
+        fail_with(api_refusal("backend rejected the new credential", resp))
     me = resp.json()
     # Attribution is the bearer token the backend just accepted; nothing about
     # the user is read out of this response and sent anywhere.
@@ -313,17 +314,17 @@ class AuthCommands:
         try:
             config = _fetch_auth_config(api_url)
         except (RemoteAuthError, ValueError, requests.RequestException) as exc:
-            fail(f"cannot reach {api_url}: {exc}")
+            fail(f"cannot reach {api_url}: {exc}", type="transport_error")
 
         if config.get("mode") == "keycloak":
             self._login_keycloak(api_url, config, timeout, profile)
             return
         if config.get("mode") != "firebase":
-            fail(f"unknown auth mode {config.get('mode')!r}")
+            fail(f"unknown auth mode {config.get('mode')!r}", type="unsupported_deployment")
 
         app_url = (app_url or config.get("app_url") or "").rstrip("/")
         if not app_url:
-            fail("the API did not advertise an app URL; pass --app-url")
+            fail("the API did not advertise an app URL; pass --app-url", type="invalid_argument")
 
         try:
             payload = _receive_via_approval(
@@ -339,7 +340,7 @@ class AuthCommands:
                 app_url=app_url,
             )
         except RemoteAuthError as exc:
-            fail(str(exc))
+            fail_with(exc)
 
         creds: Dict[str, Any] = {
             "mode": "firebase",
@@ -364,7 +365,7 @@ class AuthCommands:
         """RFC 8628 device grant against the realm advertised by /auth/config."""
         keycloak = config.get("keycloak") or {}
         if not (keycloak.get("url") and keycloak.get("realm") and keycloak.get("client_id")):
-            fail("the API did not advertise Keycloak realm details")
+            fail("the API did not advertise Keycloak realm details", type="unsupported_deployment")
         # The realm's own CLI client when the backend names one: a session
         # issued to it is what the backend treats as an outside agent, so the
         # account can govern it. A backend that predates the field advertises
@@ -378,7 +379,7 @@ class AuthCommands:
                 timeout=timeout,
             )
         except RemoteAuthError as exc:
-            fail(str(exc))
+            fail_with(exc)
         creds["api_url"] = api_url
         save_credentials(creds, profile=profile)
         _verify_stored_login(api_url, creds, profile)
@@ -416,20 +417,21 @@ class AuthCommands:
         """
         creds = load_credentials(profile)
         if not creds:
-            fail("not logged in — run `scriptit auth login`")
+            fail("not logged in — run `scriptit auth login`", type="not_connected")
 
         app_url = str(creds.get("app_url") or "").rstrip("/")
         if not app_url:
             fail(
                 "this login recorded no browser origin — run `scriptit auth login` "
-                "again to refresh it"
+                "again to refresh it",
+                type="auth_failed",
             )
 
         api_url = str(creds["api_url"]).rstrip("/")
         try:
             token = get_fresh_id_token(creds)
         except RemoteAuthError as exc:
-            fail(str(exc))
+            fail_with(exc)
 
         try:
             resp = requests.post(
@@ -439,16 +441,13 @@ class AuthCommands:
                 timeout=30,
             )
         except requests.RequestException as exc:
-            fail(f"could not reach {api_url}: {exc}")
+            fail(f"could not reach {api_url}: {exc}", type="transport_error")
 
         if resp.status_code != 200:
             # 409 is the deployment saying it cannot do this at all (Keycloak).
             # Its wording is the useful part, so it is passed through rather
             # than replaced with a guess about why.
-            detail = resp.text[:300]
-            with contextlib.suppress(ValueError, KeyError, TypeError):
-                detail = resp.json()["detail"]
-            fail(f"could not mint a browser link ({resp.status_code}): {detail}")
+            fail_with(api_refusal("could not mint a browser link", resp))
 
         body = resp.json()
         # The code goes in the fragment, never the query string: a fragment is
@@ -493,7 +492,9 @@ class AuthCommands:
     def use(self, profile: str) -> None:
         """Make a stored profile the default for subsequent commands."""
         if not set_current_profile(profile):
-            fail(f"no profile named '{profile}' — see `scriptit auth list`")
+            fail(
+                f"no profile named '{profile}' — see `scriptit auth list`", type="invalid_argument"
+            )
         emit({"profile": profile}, lambda: print(f"Active profile: {profile}"))
 
     def status(self, profile: Optional[str] = None) -> None:
@@ -516,11 +517,12 @@ class AuthCommands:
         except (RemoteAuthError, requests.RequestException) as exc:
             fail(
                 f"logged in to {api_url} but the credential is unusable: {exc} "
-                f"(credentials file: {credentials_path()})"
+                f"(credentials file: {credentials_path()})",
+                type="auth_failed",
             )
             return
         if resp.status_code != 200:
-            fail(f"logged in to {api_url}, but /auth/me returned {resp.status_code}")
+            fail_with(api_refusal(f"logged in to {api_url}, but /auth/me failed", resp))
             return
         me = resp.json()
         profile_name = current_profile_name(profile)

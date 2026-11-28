@@ -406,6 +406,9 @@ def test_agent_context_is_required_unless_context_was_explicitly_disabled() -> N
         status_code = 404
         text = "not found"
 
+        def json(self):
+            raise ValueError("not JSON")
+
     client.request = lambda *args, **kwargs: _Response()
     with pytest.raises(remote.RemoteError, match="agent context unavailable"):
         client.agent_context("sbx_1", {})
@@ -797,7 +800,9 @@ def test_json_mode_reports_errors_as_the_document(capsys) -> None:
     finally:
         output.set_json_mode(False)
     assert exc.value.code == 1
-    assert json.loads(capsys.readouterr().out) == {"error": "no sandbox"}
+    assert json.loads(capsys.readouterr().out) == {
+        "error": {"type": "failed", "message": "no sandbox"}
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1502,6 +1507,20 @@ def test_native_shell_pages_full_output_and_recovers_its_own_result(
     "first_response,posts",
     [
         ((409, {"detail": {"code": "SESSION_BUSY", "retry_after_ms": 25}}), 2),
+        (
+            (
+                409,
+                {
+                    "type": "about:blank",
+                    "title": "Conflict",
+                    "status": 409,
+                    "detail": "The session is busy",
+                    "code": "SESSION_BUSY",
+                    "retry_after_ms": 25,
+                },
+            ),
+            2,
+        ),
         ((503, {"detail": {"code": "SHELL_NOT_SUBMITTED", "retry_after_ms": 50}}), 2),
         ((503, {"detail": {"code": "SANDBOX_UPDATING", "retry_after_ms": 50}}), 2),
         ((503, {"detail": {"code": "SANDBOX_RESUMING", "retry_after_ms": 50}}), 2),
@@ -1574,7 +1593,11 @@ def test_native_submission_retries_only_explicit_refusals(monkeypatch, first_res
     assert len(sent) == posts
     assert len({row["message_id"] for row in sent}) == 1
     if posts == 2:
-        assert delays == [first_response[1]["detail"]["retry_after_ms"] / 1000]
+        # Problem details carry the refusal's values at the top level; an older
+        # deployment nests them in `detail`.
+        body = first_response[1]
+        refusal = body["detail"] if isinstance(body["detail"], dict) else body
+        assert delays == [refusal["retry_after_ms"] / 1000]
         assert sent[0]["command"] == "echo ok"
     else:
         assert delays == []
@@ -1882,13 +1905,13 @@ def _run_main(monkeypatch, capsys, argv):
 
 
 def test_a_parser_error_still_answers_json_on_stdout(monkeypatch, capsys) -> None:
-    """`--json` promises stdout is one document and errors look like
-    `{"error": ...}`. The argument parser rejects a bad command line on its
-    own, so without this a caller parsing stdout gets an empty stream — the
-    exact failure the contract exists to prevent."""
+    """`--json` promises stdout is one document and errors are the error
+    object. The argument parser rejects a bad command line on its own, so
+    without this a caller parsing stdout gets an empty stream — the exact
+    failure the contract exists to prevent."""
     code, out, err = _run_main(monkeypatch, capsys, ["session", "use", "--json"])
-    assert code != 0
-    assert json.loads(out).get("error"), f"stdout was not a JSON error: {out!r}"
+    assert code == 2
+    assert json.loads(out)["error"]["type"] == "invalid_argument", out
     assert err, "the parser's own message belongs on stderr"
 
 
@@ -2237,3 +2260,94 @@ def test_login_does_not_pop_a_window_when_an_agent_is_driving(monkeypatch) -> No
 
     monkeypatch.setenv("CLAUDECODE", "1")
     assert _should_open_browser(no_browser=False) is False
+
+
+# ---------------------------------------------------------------------------
+# Failures in the platform's standard shapes
+# ---------------------------------------------------------------------------
+
+
+def _problem(status, detail, **members):
+    return {
+        "type": "about:blank",
+        "title": "Conflict",
+        "status": status,
+        "detail": detail,
+        **members,
+    }
+
+
+@pytest.mark.parametrize(
+    "body,text",
+    [
+        (
+            _problem(409, "The transfer is still running", error="transfer_already_running"),
+            "The transfer is still running",
+        ),
+        (_problem(409, ""), "Conflict"),
+        ({"message": "No role named x"}, "No role named x"),
+        ({"error": "upstream disconnected"}, "upstream disconnected"),
+        (
+            {"detail": {"code": "SANDBOX_RESUMING", "detail": "Sandbox is resuming"}},
+            "Sandbox is resuming",
+        ),
+    ],
+    ids=["problem", "problem-without-detail", "message", "error", "nested-detail"],
+)
+def test_an_error_answer_reads_as_its_text(body, text) -> None:
+    """Script.it answers with problem details, whose `detail` is the text even
+    when the problem also carries an `error` member; a deployment from before
+    them answers with `message`, `error` or a `detail` object."""
+    assert remote._error_message(_json_response(body, status=409)) == text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _problem(503, "Sandbox is resuming", code="SANDBOX_RESUMING"),
+        {"detail": {"code": "SANDBOX_RESUMING", "detail": "Sandbox is resuming"}},
+    ],
+    ids=["problem", "nested-detail"],
+)
+def test_a_refusal_is_an_api_error_with_its_status_and_code(body) -> None:
+    error = remote.api_refusal("read failed", _json_response(body, status=503))
+    assert str(error) == "read failed (503): Sandbox is resuming"
+    assert (error.type, error.members) == (
+        "api_error",
+        {"status_code": 503, "code": "SANDBOX_RESUMING"},
+    )
+
+
+@pytest.mark.parametrize(
+    "type_,code", [("failed", 1), ("api_error", 1), ("invalid_argument", 2), ("not_connected", 2)]
+)
+def test_a_json_failure_is_the_error_object_and_exits_by_its_type(capsys, type_, code) -> None:
+    from scriptit_cli import output
+
+    output.set_json_mode(True)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            output.fail_with(errors.ScriptItError("refused", type=type_, status_code=409))
+    finally:
+        output.set_json_mode(False)
+        output._emitted = False
+    assert exc.value.code == code
+    assert json.loads(capsys.readouterr().out) == {
+        "error": {"type": type_, "message": "refused", "status_code": 409}
+    }
+
+
+def test_a_forwarded_command_without_a_login_reports_the_error_object(monkeypatch, capsys) -> None:
+    """A forwarded command's failures are the sandbox CLI's error object on
+    stderr; the one this client ends itself before forwarding is too."""
+    monkeypatch.setattr(remote, "load_credentials", lambda: None)
+    assert remote.remote_dispatch_if_applicable(["status", "run_1"]) == 2
+    error = json.loads(capsys.readouterr().err.strip().splitlines()[-1])["error"]
+    assert error["type"] == "not_connected"
+    assert "scriptit auth login" in error["message"]
+
+
+def test_exec_called_wrong_reports_an_invalid_argument(capsys) -> None:
+    assert remote.remote_exec(["--timeout", "soon", "--", "ls"]) == 2
+    error = json.loads(capsys.readouterr().err.strip().splitlines()[-1])["error"]
+    assert error == {"type": "invalid_argument", "message": "--timeout expects seconds, got 'soon'"}
