@@ -277,8 +277,11 @@ scriptit --organization-sessions trigger list           # your selected organiza
 scriptit --organization-sessions=Acme session list      # another organization's, by name or id
 ```
 
-`SCRIPTIT_WORKSPACE` and `SCRIPTIT_ORGANIZATION_SESSIONS` (`1`, or a name or id)
-name one for every command of a process instead.
+An organization is named only after `=`: the word after a bare
+`--organization-sessions` is always the command. `SCRIPTIT_WORKSPACE` and
+`SCRIPTIT_ORGANIZATION_SESSIONS` name one for every command of a process
+instead; in the latter, `1` is your selected organization's sessions and any
+other value an organization's name or id.
 
 A workspace name is looked up in the organization selected in the app first,
 then in your other organizations. Each place keeps its own current session,

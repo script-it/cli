@@ -13,7 +13,7 @@ import json
 import os
 import sys
 import time
-from typing import List, Tuple
+from typing import List, NoReturn, Tuple
 
 import fire
 
@@ -21,7 +21,6 @@ from scriptit_cli import __version__, home, output, update_check
 from scriptit_cli.analytics import analytics, safe_command
 from scriptit_cli.auth import AuthCommands
 from scriptit_cli.commands import FsCommands, SandboxCommands, SessionCommands, show_context
-from scriptit_cli.errors import ScriptItError
 from scriptit_cli.output import emit, fail_with, set_json_mode, warn
 from scriptit_cli.remote import CLIENT_COMMANDS, remote_dispatch_if_applicable, remote_exec
 
@@ -154,16 +153,24 @@ def _ensure_json_error(code: int) -> None:
     sys.stdout.write("\n")
 
 
+def _fail_before_the_command(error: home.HomeOptionError) -> NoReturn:
+    """Report a home option set wrong as the command after it reports its own
+    failures: a forwarded verb's or ``exec``'s as one stderr line, since its
+    stdout is the sandbox's, and a client command's by its ``--json``."""
+    rest = error.rest
+    command = rest[0] if rest and not rest[0].startswith("-") else None
+    if command is not None and (command == "exec" or command not in CLIENT_COMMANDS):
+        output.report_error(error.type, str(error), **error.members)
+        sys.exit(output.exit_code_for(error.type))
+    set_json_mode(extract_json_flag(rest)[1])
+    fail_with(error)
+
+
 def main() -> None:
-    raw = sys.argv[1:]
     try:
-        argv, choice = home.extract_home_options(raw, dict(os.environ))
-    except ScriptItError as exc:
-        # The command was never reached, so whether its result would have
-        # been JSON is read from the flag alone, outside any payload.
-        head = raw[: raw.index("--")] if "--" in raw else raw
-        set_json_mode(JSON_FLAG in head)
-        fail_with(exc)
+        argv, choice = home.extract_home_options(sys.argv[1:], dict(os.environ))
+    except home.HomeOptionError as exc:
+        _fail_before_the_command(exc)
     home.select(choice)
     argv, json_mode = extract_json_flag(argv)
     set_json_mode(json_mode)

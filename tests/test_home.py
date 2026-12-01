@@ -149,7 +149,13 @@ def _client(choice: home.HomeChoice, unstarted_home: str = "refuse") -> remote.R
         (
             ["--organization-sessions", "session", "list"],
             ["session", "list"],
-            home.HomeChoice("organization", None, "--organization-sessions", "session"),
+            home.HomeChoice("organization", None, "--organization-sessions"),
+        ),
+        (
+            # The word after the bare option is the command, whatever it spells.
+            ["--organization-sessions", "Acme", "trigger", "list"],
+            ["Acme", "trigger", "list"],
+            home.HomeChoice("organization", None, "--organization-sessions"),
         ),
         (
             ["--organization-sessions=Acme", "trigger", "list"],
@@ -186,9 +192,24 @@ def test_home_options_are_read_only_before_the_command(argv, rest, choice) -> No
     ],
 )
 def test_a_home_named_wrong_is_refused_not_guessed(argv) -> None:
-    with pytest.raises(errors.RemoteError) as exc:
+    with pytest.raises(home.HomeOptionError) as exc:
         home.extract_home_options(argv, {})
     assert exc.value.type == "invalid_argument"
+
+
+@pytest.mark.parametrize(
+    ("argv", "rest"),
+    [
+        (["--workspace", "--json", "session", "list"], ["--json", "session", "list"]),
+        (["--workspace=", "trigger", "list", "--json"], ["trigger", "list", "--json"]),
+        (["--workspace", "a", "--workspace", "b", "exec", "--", "ls"], ["exec", "--", "ls"]),
+        (["--organization-sessions=", "session", "list"], ["session", "list"]),
+    ],
+)
+def test_a_refusal_carries_the_command_after_the_options(argv, rest) -> None:
+    with pytest.raises(home.HomeOptionError) as exc:
+        home.extract_home_options(argv, {})
+    assert exc.value.rest == rest
 
 
 @pytest.mark.parametrize(
@@ -206,7 +227,12 @@ def test_a_home_named_wrong_is_refused_not_guessed(argv) -> None:
             {"SCRIPTIT_ORGANIZATION_SESSIONS": "Acme"},
             home.HomeChoice("organization", "Acme", "SCRIPTIT_ORGANIZATION_SESSIONS"),
         ),
-        ({"SCRIPTIT_ORGANIZATION_SESSIONS": "0"}, None),
+        (
+            # Only 1 is the selected organization's: any other value names one.
+            {"SCRIPTIT_ORGANIZATION_SESSIONS": "On"},
+            home.HomeChoice("organization", "On", "SCRIPTIT_ORGANIZATION_SESSIONS"),
+        ),
+        ({"SCRIPTIT_ORGANIZATION_SESSIONS": ""}, None),
         ({"SCRIPTIT_WORKSPACE": "  "}, None),
     ],
 )
@@ -217,13 +243,23 @@ def test_the_environment_names_a_home_for_the_whole_process(env, choice) -> None
 def test_an_option_wins_over_the_environment() -> None:
     env = {"SCRIPTIT_WORKSPACE": "Support"}
     _, choice = home.extract_home_options(["--organization-sessions", "session", "list"], env)
-    assert choice == home.HomeChoice("organization", None, "--organization-sessions", "session")
+    assert choice == home.HomeChoice("organization", None, "--organization-sessions")
 
 
 def test_both_variables_set_is_refused() -> None:
     env = {"SCRIPTIT_WORKSPACE": "Support", "SCRIPTIT_ORGANIZATION_SESSIONS": "1"}
-    with pytest.raises(errors.RemoteError, match="both set"):
+    with pytest.raises(home.HomeOptionError, match="both set") as exc:
         home.extract_home_options(["session", "list"], env)
+    assert exc.value.rest == ["session", "list"]
+
+
+def test_an_organization_the_variable_names_wrong_says_how_to_select_the_selected_one(
+    backend,
+) -> None:
+    backend()
+    with pytest.raises(errors.RemoteError, match="SCRIPTIT_ORGANIZATION_SESSIONS=1") as exc:
+        _client(home.HomeChoice("organization", "true", "SCRIPTIT_ORGANIZATION_SESSIONS"))
+    assert exc.value.type == "home_not_found"
 
 
 def test_main_routes_the_command_without_its_home_options(monkeypatch) -> None:
@@ -243,14 +279,48 @@ def test_main_routes_the_command_without_its_home_options(monkeypatch) -> None:
     assert home.selected() == home.HomeChoice("workspace", "Support", "--workspace")
 
 
-def test_main_reports_a_bad_home_option_as_the_json_document(monkeypatch, capsys) -> None:
+def _main_fails(monkeypatch, capsys, *argv: str) -> Tuple[int, str, str]:
+    """Run ``scriptit argv`` to its exit: the code, stdout and stderr."""
     from scriptit_cli import main as main_mod
 
-    monkeypatch.setattr(main_mod.sys, "argv", ["scriptit", "--workspace", "--json"])
+    monkeypatch.setattr(main_mod.sys, "argv", ["scriptit", *argv])
     with pytest.raises(SystemExit) as exc:
         main_mod.main()
-    assert exc.value.code == 2
-    assert json.loads(capsys.readouterr().out)["error"]["type"] == "invalid_argument"
+    out, err = capsys.readouterr()
+    return exc.value.code, out, err
+
+
+def test_main_reports_a_bad_home_option_as_a_client_commands_json_document(
+    monkeypatch, capsys
+) -> None:
+    code, out, _ = _main_fails(monkeypatch, capsys, "--workspace=", "session", "list", "--json")
+    assert code == 2
+    assert json.loads(out)["error"]["type"] == "invalid_argument"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("--workspace=", "trigger", "list", "--json"),
+        ("--workspace", "a", "--workspace", "b", "exec", "--", "ls"),
+    ],
+)
+def test_main_reports_a_bad_home_option_of_a_forwarded_command_on_stderr(
+    monkeypatch, capsys, argv
+) -> None:
+    """A forwarded verb's stdout, and exec's, are the sandbox's: the failure
+    is the one stderr line the client writes for them."""
+    code, out, err = _main_fails(monkeypatch, capsys, *argv)
+    assert code == 2
+    assert out == ""
+    assert json.loads(err.strip().splitlines()[-1])["error"]["type"] == "invalid_argument"
+
+
+def test_main_reports_a_bad_home_option_without_a_command_in_words(monkeypatch, capsys) -> None:
+    code, out, err = _main_fails(monkeypatch, capsys, "--workspace", "--json")
+    assert code == 2
+    assert out == ""
+    assert "needs a workspace id or name" in err
 
 
 # ---------------------------------------------------------------------------
@@ -363,25 +433,13 @@ def test_organization_alone_is_the_selected_one(backend) -> None:
     )
 
 
-def test_an_organization_name_after_a_bare_option_is_caught_before_anything_starts(
-    backend,
-) -> None:
-    """`--organization-sessions Acme trigger list` meant Acme: run as written
-    it would forward `Acme` as the command, and start the selected
-    organization's sessions on the way."""
-    fake = backend()
-    with pytest.raises(errors.RemoteError, match="--organization-sessions=acme") as exc:
-        _client(
-            home.HomeChoice("organization", None, "--organization-sessions", "acme"),
-            unstarted_home="start",
-        )
-    assert exc.value.type == "invalid_argument"
-    assert not [call for call in fake.calls if call[0] == "PUT"]
-
-
-def test_a_command_after_a_bare_option_is_the_command(backend) -> None:
-    backend()
-    client = _client(home.HomeChoice("organization", None, "--organization-sessions", "trigger"))
+def test_a_command_named_like_an_organization_is_still_the_command(backend) -> None:
+    """A member of an organization named Session runs `--organization-sessions
+    session list` in the selected organization's sessions."""
+    backend(organizations=[ACME, {**NORTHWIND, "name": "Session", "slug": "session"}])
+    _, choice = home.extract_home_options(["--organization-sessions", "session", "list"], {})
+    assert choice is not None
+    client = _client(choice)
     assert client.service_account_id == "svc-org"
 
 

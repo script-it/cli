@@ -15,11 +15,13 @@ A global option before the command names the home for one invocation::
     scriptit --organization-sessions=Acme trigger list
 
 ``--organization-sessions`` alone is the sessions of the organization selected
-for the account in the app. ``SCRIPTIT_WORKSPACE`` and
+for the account in the app, and the word after it is the command; an
+organization is named only after ``=``. ``SCRIPTIT_WORKSPACE`` and
 ``SCRIPTIT_ORGANIZATION_SESSIONS`` name a home the same way for a whole
-process, such as an agent harness's environment. An option on the command
-line wins over both. Nothing is stored: without either, commands work in the
-person's own account.
+process, such as an agent harness's environment: ``1`` in the latter is the
+selected organization's sessions, and any other value an organization's id or
+name. An option on the command line wins over both. Nothing is stored: without
+either, commands work in the person's own account.
 
 A home's service account is created at its first use. A command that starts a
 session there (``exec``, a forwarded verb, ``session new``) creates it through
@@ -45,10 +47,9 @@ ORGANIZATION = "organization"
 _WORKSPACE_FLAG = "--workspace"
 _ORGANIZATION_FLAG = "--organization-sessions"
 
-# Values of SCRIPTIT_ORGANIZATION_SESSIONS that switch it on or off rather
-# than name an organization.
-_ENV_ON = frozenset({"1", "true", "yes", "on"})
-_ENV_OFF = frozenset({"0", "false", "no", "off"})
+# The value of SCRIPTIT_ORGANIZATION_SESSIONS that is the selected
+# organization's sessions; any other value names an organization.
+_ENV_SELECTED = "1"
 
 
 @dataclass(frozen=True)
@@ -61,10 +62,6 @@ class HomeChoice:
     name: Optional[str]
     # Where it was named: the option, or the environment variable.
     source: str
-    # The word after a bare --organization-sessions, which is the command.
-    # Kept to catch `--organization-sessions Acme`, where an organization's
-    # name was meant.
-    command: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -112,17 +109,30 @@ def _invalid(message: str) -> RemoteError:
     return RemoteError(message, type="invalid_argument")
 
 
-def _from_environment(env: Dict[str, str]) -> Optional[HomeChoice]:
+class HomeOptionError(RemoteError):
+    """A home option or variable set wrong, before any command ran.
+
+    ``rest`` is the command line after the options: the failure is reported
+    as that command's own would be, so a forwarded verb's or ``exec``'s goes
+    to stderr.
+    """
+
+    type = "invalid_argument"
+
+    def __init__(self, message: str, rest: List[str]) -> None:
+        super().__init__(message)
+        self.rest = list(rest)
+
+
+def _from_environment(env: Dict[str, str], rest: List[str]) -> Optional[HomeChoice]:
     workspace = env.get(ENV_WORKSPACE, "").strip()
     organization = env.get(ENV_ORGANIZATION, "").strip()
-    if organization.lower() in _ENV_OFF:
-        organization = ""
     if workspace and organization:
-        raise _invalid(f"{ENV_WORKSPACE} and {ENV_ORGANIZATION} are both set; set one")
+        raise HomeOptionError(f"{ENV_WORKSPACE} and {ENV_ORGANIZATION} are both set; set one", rest)
     if workspace:
         return HomeChoice(WORKSPACE, workspace, ENV_WORKSPACE)
     if organization:
-        name = None if organization.lower() in _ENV_ON else organization
+        name = None if organization == _ENV_SELECTED else organization
         return HomeChoice(ORGANIZATION, name, ENV_ORGANIZATION)
     return None
 
@@ -134,7 +144,10 @@ def extract_home_options(
 
     Only what precedes the command is read: once a command is named, every
     later argument is its own, so a forwarded verb's ``--workspace`` reaches
-    the sandbox untouched. Without an option, the environment names the home.
+    the sandbox untouched. A bare ``--organization-sessions`` takes no value:
+    the word after it is the command. Without an option, the environment
+    names the home. A failure is a ``HomeOptionError`` carrying the command
+    line after the options.
     """
     args = list(argv)
     choice: Optional[HomeChoice] = None
@@ -144,29 +157,31 @@ def extract_home_options(
         if head == _WORKSPACE_FLAG:
             if not has_value:
                 if len(args) < 2 or args[1].startswith("-"):
-                    raise _invalid("--workspace needs a workspace id or name")
+                    raise HomeOptionError(
+                        f"{_WORKSPACE_FLAG} needs a workspace id or name", args[1:]
+                    )
                 value, args = args[1], args[2:]
             else:
                 args = args[1:]
             named = HomeChoice(WORKSPACE, value.strip(), _WORKSPACE_FLAG)
         elif head == _ORGANIZATION_FLAG:
             args = args[1:]
-            if has_value:
-                named = HomeChoice(ORGANIZATION, value.strip(), _ORGANIZATION_FLAG)
-            else:
-                command = args[0] if args else None
-                named = HomeChoice(ORGANIZATION, None, _ORGANIZATION_FLAG, command)
+            named = HomeChoice(
+                ORGANIZATION, value.strip() if has_value else None, _ORGANIZATION_FLAG
+            )
         else:
             break
         if named.type == WORKSPACE and not named.name:
-            raise _invalid("--workspace needs a workspace id or name")
+            raise HomeOptionError(f"{_WORKSPACE_FLAG} needs a workspace id or name", args)
         if has_value and named.type == ORGANIZATION and not named.name:
-            raise _invalid(f"{_ORGANIZATION_FLAG}= needs an organization id or name")
+            raise HomeOptionError(f"{_ORGANIZATION_FLAG}= needs an organization id or name", args)
         if choice is not None:
-            raise _invalid(f"name one home: {_WORKSPACE_FLAG} or {_ORGANIZATION_FLAG}, once")
+            raise HomeOptionError(
+                f"name one home: {_WORKSPACE_FLAG} or {_ORGANIZATION_FLAG}, once", args
+            )
         choice = named
     if choice is None:
-        choice = _from_environment(env)
+        choice = _from_environment(env, args)
     return args, choice
 
 
@@ -214,14 +229,6 @@ def _reachable(row: Dict[str, Any]) -> bool:
 
 def _organization_home(organizations: List[Dict[str, Any]], choice: HomeChoice) -> Home:
     wanted = choice.name
-    if wanted is None and choice.command:
-        meant = _pick(organizations, choice.command, "organization_id", "name", "slug")
-        if meant:
-            raise _invalid(
-                f"{_ORGANIZATION_FLAG} names an organization after '=': "
-                f"{_ORGANIZATION_FLAG}={choice.command} (alone, it is your selected "
-                "organization's sessions)"
-            )
     if wanted is None:
         selected_org = next((row for row in organizations if row.get("is_active")), None)
         if selected_org is None:
@@ -240,8 +247,13 @@ def _organization_home(organizations: List[Dict[str, Any]], choice: HomeChoice) 
     else:
         found = _pick(organizations, wanted, "organization_id", "name", "slug")
         if not found:
+            hint = (
+                f"; {ENV_ORGANIZATION}={_ENV_SELECTED} is your selected organization's sessions"
+                if choice.source == ENV_ORGANIZATION
+                else ""
+            )
             raise RemoteError(
-                f"you are not a member of an organization named {wanted!r}",
+                f"you are not a member of an organization named {wanted!r}{hint}",
                 type="home_not_found",
             )
         if len(found) > 1:

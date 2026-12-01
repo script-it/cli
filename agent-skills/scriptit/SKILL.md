@@ -133,9 +133,10 @@ command of that work:
   sessions, sandbox, triggers and connections.
 - `scriptit --organization-sessions <command>` — the sessions of the
   organization selected in the app; `--organization-sessions=<name or id>`
-  names another.
-- `SCRIPTIT_WORKSPACE` or `SCRIPTIT_ORGANIZATION_SESSIONS` (`1`, or a name or
-  id) set the same for every command.
+  names another (only after `=`: the word after the bare option is the
+  command).
+- `SCRIPTIT_WORKSPACE` or `SCRIPTIT_ORGANIZATION_SESSIONS` (`1` for the
+  selected organization's, or a name or id) set the same for every command.
 
 Each place has its own current session, so start with `session new` there and
 fetch its `context`. A place with no sessions yet is started by its first
