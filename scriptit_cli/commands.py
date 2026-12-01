@@ -21,8 +21,22 @@ from scriptit_cli.remote import ENV_SESSION, RemoteClient, api_refusal, update_s
 
 
 def _session_urls(client: RemoteClient, session_id: Optional[str]) -> Dict[str, Optional[str]]:
-    session_url = f"{client.app_url}/app/s/{session_id}" if client.app_url and session_id else None
-    return {"session_url": session_url}
+    if not client.app_url or not session_id:
+        return {"session_url": None}
+    # A service account's sessions live under its own prefix in the app.
+    account = f"/a/{client.service_account_id}" if client.service_account_id else ""
+    return {"session_url": f"{client.app_url}/app{account}/s/{session_id}"}
+
+
+def _home_fields(client: RemoteClient) -> Dict[str, Any]:
+    """The service account a result's session belongs to, when the invocation
+    named a home."""
+    return {"service_account": client.home.describe()} if client.home is not None else {}
+
+
+def _print_home(client: RemoteClient) -> None:
+    if client.home is not None:
+        print(f"as:      {client.home.label()}; you {client.home.access}")
 
 
 def _fetch_context_bundle(
@@ -42,9 +56,9 @@ def _fetch_context_bundle(
     return client.agent_context(sandbox_id, context_data)
 
 
-def _client_or_exit() -> RemoteClient:
+def _client_or_exit(unstarted_home: str = "refuse") -> RemoteClient:
     try:
-        return RemoteClient()
+        return RemoteClient(unstarted_home=unstarted_home)
     except ScriptItError as exc:
         fail_with(exc)
 
@@ -157,7 +171,7 @@ class SessionCommands:
 
     def new(self) -> None:
         """Create a fresh anchor session and make it current."""
-        client = _client_or_exit()
+        client = _client_or_exit(unstarted_home="start")
         sandbox_id = _run(client.ensure_sandbox)
         session_id = _run(client.create_session, sandbox_id)
         update_state(
@@ -171,11 +185,13 @@ class SessionCommands:
         analytics.track("cli_session_created")
 
         def _human() -> None:
-            print(f"Anchor session: {session_id} (sandbox {sandbox_id})")
+            where = f" in {client.home.label()}" if client.home is not None else ""
+            print(f"Anchor session{where}: {session_id} (sandbox {sandbox_id})")
 
         payload: Dict[str, Any] = {
             "session_id": session_id,
             "sandbox_id": sandbox_id,
+            **_home_fields(client),
         }
         emit(payload, _human)
 
@@ -195,6 +211,7 @@ class SessionCommands:
             print(f"session: {session_id}")
             print(f"sandbox: {sandbox_id}")
             print(f"source:  {_ANCHOR_SOURCES[source]}")
+            _print_home(client)
             if link["session_url"]:
                 print(f"app:     {link['session_url']}")
 
@@ -204,6 +221,7 @@ class SessionCommands:
                 "sandbox_id": sandbox_id,
                 "anchor_source": source,
                 **link,
+                **_home_fields(client),
             },
             _human,
         )

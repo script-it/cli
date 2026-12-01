@@ -10,17 +10,19 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sys
 import time
 from typing import List, Tuple
 
 import fire
 
-from scriptit_cli import __version__, output, update_check
+from scriptit_cli import __version__, home, output, update_check
 from scriptit_cli.analytics import analytics, safe_command
 from scriptit_cli.auth import AuthCommands
 from scriptit_cli.commands import FsCommands, SandboxCommands, SessionCommands, show_context
-from scriptit_cli.output import emit, set_json_mode, warn
+from scriptit_cli.errors import ScriptItError
+from scriptit_cli.output import emit, fail_with, set_json_mode, warn
 from scriptit_cli.remote import CLIENT_COMMANDS, remote_dispatch_if_applicable, remote_exec
 
 JSON_FLAG = "--json"
@@ -79,6 +81,12 @@ class ScriptIt:
         scriptit context                     # fetch agent instructions
         scriptit session new|use|current|list
         scriptit sandbox status|wake
+
+    Work as workspace or organization sessions, before the command:
+        scriptit --workspace <id or name> ...  # a shared workspace's sessions
+        scriptit --organization-sessions ...   # your selected organization's
+        scriptit --organization-sessions=<id or name> ...
+        (or SCRIPTIT_WORKSPACE / SCRIPTIT_ORGANIZATION_SESSIONS)
 
     Add --json to any of this client's own commands for machine-readable
     output: stdout becomes one JSON document, everything else goes to stderr.
@@ -147,7 +155,17 @@ def _ensure_json_error(code: int) -> None:
 
 
 def main() -> None:
-    argv, json_mode = extract_json_flag(sys.argv[1:])
+    raw = sys.argv[1:]
+    try:
+        argv, choice = home.extract_home_options(raw, dict(os.environ))
+    except ScriptItError as exc:
+        # The command was never reached, so whether its result would have
+        # been JSON is read from the flag alone, outside any payload.
+        head = raw[: raw.index("--")] if "--" in raw else raw
+        set_json_mode(JSON_FLAG in head)
+        fail_with(exc)
+    home.select(choice)
+    argv, json_mode = extract_json_flag(argv)
     set_json_mode(json_mode)
 
     notice = update_check.check()

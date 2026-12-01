@@ -262,6 +262,33 @@ SCRIPTIT_SESSION=ses_abc123 scriptit exec -- ls
 
 That is also how an agent harness gives each task its own transcript.
 
+### Workspace and organization sessions
+
+A shared workspace and the organization itself each have their own sessions,
+sandbox, triggers and connections, which belong to the workspace or the
+organization rather than to one person: the app's workspace sessions and
+organization sessions, which its Switch account menu works as. Name one before
+the command to work there with your own login:
+
+```bash
+scriptit --workspace Support session new                # a shared workspace's, by name or id
+scriptit --workspace Support exec -- ls
+scriptit --organization-sessions trigger list           # your selected organization's
+scriptit --organization-sessions=Acme session list      # another organization's, by name or id
+```
+
+`SCRIPTIT_WORKSPACE` and `SCRIPTIT_ORGANIZATION_SESSIONS` (`1`, or a name or id)
+name one for every command of a process instead.
+
+A workspace name is looked up in the organization selected in the app first,
+then in your other organizations. Each place keeps its own current session,
+separate from your own. What you may do there is what the app allows: a
+workspace's editors work in its sessions, and its readers can only watch them
+when the workspace lets them. A place's first session starts it, so commands
+that start no session (`fs`, `session list`) answer that it has no sessions yet
+until one does. `scriptit --workspace Support auth status` shows where commands
+would run.
+
 ### Machine-readable output
 
 Add `--json` to any of `auth`, `context`, `fs`, `session`, `sandbox` or
@@ -365,6 +392,8 @@ platform instead of being copied into each CLI release.
 |---|---|
 | `SCRIPTIT_PROFILE` | use a named profile for one invocation |
 | `SCRIPTIT_SESSION` | run in a named session for one invocation |
+| `SCRIPTIT_WORKSPACE` | work in a shared workspace's sessions, like `--workspace` |
+| `SCRIPTIT_ORGANIZATION_SESSIONS` | work in an organization's sessions: `1` for the selected one, or its name or id |
 | `SCRIPTIT_CLIENT` | label the session with the agent driving it (`claude-code`, `codex`, …) |
 | `XDG_CONFIG_HOME` | where credentials and state live (default `~/.config`) |
 

@@ -122,6 +122,27 @@ machine. Every other Script.it verb is forwarded to the CLI in the sandbox.
 - Set `SCRIPTIT_PROFILE=<name>` for a one-command profile override or
   `SCRIPTIT_SESSION=<session-id>` for a one-command session override.
 
+### Workspace and organization sessions
+
+When the user asks to work as a shared workspace's sessions or their
+organization's (the app's Switch account menu calls them workspace sessions
+and organization sessions), put the place before the command, on every
+command of that work:
+
+- `scriptit --workspace <name or id> <command>` — a shared workspace's
+  sessions, sandbox, triggers and connections.
+- `scriptit --organization-sessions <command>` — the sessions of the
+  organization selected in the app; `--organization-sessions=<name or id>`
+  names another.
+- `SCRIPTIT_WORKSPACE` or `SCRIPTIT_ORGANIZATION_SESSIONS` (`1`, or a name or
+  id) set the same for every command.
+
+Each place has its own current session, so start with `session new` there and
+fetch its `context`. A place with no sessions yet is started by its first
+`session new`, `exec` or forwarded command. `auth status` with the option
+shows where commands run and whether the user may work there (`operate`) or
+only watch (`watch`).
+
 ## Showing the user their script
 
 If your harness gives you a browser, the user can see it. So when you have

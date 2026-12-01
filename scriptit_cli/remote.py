@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import dataclasses
 import json
 import math
 import os
@@ -29,6 +30,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import requests
 
 from scriptit_cli import __version__
+from scriptit_cli import home as homes
 from scriptit_cli.analytics import analytics
 from scriptit_cli.client import detect_client
 from scriptit_cli.config import _config_dir
@@ -463,10 +465,22 @@ class _SessionEvents:
 
 
 class RemoteClient:
-    """Authenticated client for the backend REST API + sandbox proxy."""
+    """Authenticated client for the backend REST API + sandbox proxy.
 
-    def __init__(self) -> None:
-        creds = load_credentials()
+    When the invocation names a home (:mod:`scriptit_cli.home`), the client
+    works in that home's service account: every request names it, and its
+    sandbox, anchor session and links are the service account's.
+    ``unstarted_home`` says what a home whose service account does not exist
+    yet means here: ``refuse`` (it has no sessions yet), ``start`` (create it,
+    for a command that starts a session) or ``describe`` (report it as it
+    is).
+    """
+
+    # The person's own account until a named home is entered.
+    home: Optional[homes.Home] = None
+
+    def __init__(self, *, profile: Optional[str] = None, unstarted_home: str = "refuse") -> None:
+        creds = load_credentials(profile)
         if not creds:
             raise RemoteAuthError(
                 "not logged in — run `scriptit auth login` "
@@ -490,11 +504,48 @@ class RemoteClient:
         # client is what makes reporting possible at all — a command that never
         # authenticated reports nothing.
         analytics.bind(self.api_url, lambda: get_fresh_id_token(self.creds))
+        choice = homes.selected()
+        if choice is not None:
+            self._enter_home(choice, unstarted_home)
+
+    def _enter_home(self, choice: homes.HomeChoice, unstarted_home: str) -> None:
+        # Looked up before the header is set: workspace listings follow the
+        # request's account, and the person is who the lookup is for.
+        found = homes.resolve(self, choice)
+        if found.service_account_id is None:
+            if unstarted_home == "start":
+                found = dataclasses.replace(
+                    found, service_account_id=homes.ensure_service_account(self, found)
+                )
+            elif unstarted_home != "describe":
+                raise homes.not_started(found)
+        self.home = found
+        if found.service_account_id is not None:
+            # Its own sandbox and anchor session, apart from the person's.
+            self.state_key = f"{self.state_key}|{found.service_account_id}"
 
     # -- plumbing ----------------------------------------------------------
 
+    @property
+    def service_account_id(self) -> Optional[str]:
+        """The service account every request works in, or None for the person."""
+        return self.home.service_account_id if self.home is not None else None
+
     def _headers(self) -> Dict[str, str]:
-        return {"Authorization": f"Bearer {get_fresh_id_token(self.creds)}"}
+        headers = {"Authorization": f"Bearer {get_fresh_id_token(self.creds)}"}
+        if self.service_account_id:
+            headers[homes.SERVICE_ACCOUNT_HEADER] = self.service_account_id
+        return headers
+
+    def api_json(self, method: str, path: str, what: str, **kwargs: Any) -> Any:
+        """One API call's JSON body, or Script.it's refusal of it."""
+        resp = self.request(method, path, wake_on_503=False, timeout=30, **kwargs)
+        if resp.status_code != 200:
+            raise api_refusal(f"{what} failed", resp)
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise RemoteError(f"{what}: the response is not JSON") from exc
 
     def request(
         self,
@@ -1102,8 +1153,10 @@ class RemoteClient:
     # -- files -------------------------------------------------------------
 
     def session_dir(self, session_id: str) -> str:
-        """A session's working directory as the file API addresses it."""
-        return f"/workspaces/user_{self._own_user_id()}/.sessions/{session_id}"
+        """A session's working directory as the file API addresses it: under
+        the root of the account whose sandbox it is."""
+        account_id = self.service_account_id or self._own_user_id()
+        return f"/workspaces/user_{account_id}/.sessions/{session_id}"
 
     def resolve_fs_path(self, sandbox_id: str, path: str) -> str:
         """The absolute path the file API takes for an ``fs`` path in ``sandbox_id``.
@@ -1206,7 +1259,7 @@ def remote_dispatch_if_applicable(argv: List[str]) -> Optional[int]:
         return 2
 
     try:
-        client = RemoteClient()
+        client = RemoteClient(unstarted_home="start")
         command = "scriptit " + shlex.join(argv)
         _, exit_code = client.shell(command)
         return exit_code if exit_code is not None else _unknown_exit()
@@ -1331,7 +1384,7 @@ def remote_exec(argv: List[str]) -> int:
         report_error("invalid_argument", usage)
         return 2
     try:
-        client = RemoteClient()
+        client = RemoteClient(unstarted_home="start")
         command = args[0] if len(args) == 1 else shlex.join(args)
         # Outlive the sandbox-side limit so its 124 is what surfaces, not a
         # client that stopped listening just before it arrived.

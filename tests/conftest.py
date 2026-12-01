@@ -17,6 +17,22 @@ def isolate_scriptit_config_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolate_home_selection(monkeypatch):
+    """Start every test in the person's own account.
+
+    The home an invocation works in is process-global state set by ``main``,
+    and a developer's shell may name one in the environment.
+    """
+    from scriptit_cli import home
+
+    monkeypatch.delenv(home.ENV_WORKSPACE, raising=False)
+    monkeypatch.delenv(home.ENV_ORGANIZATION, raising=False)
+    home.select(None)
+    yield
+    home.select(None)
+
+
+@pytest.fixture(autouse=True)
 def reset_output_mode():
     """Return the output layer to human mode between tests.
 

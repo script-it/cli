@@ -30,11 +30,13 @@ from typing import Any, Dict, Optional
 
 import requests
 
+from scriptit_cli import home
 from scriptit_cli.analytics import analytics
 from scriptit_cli.client import detect_client
 from scriptit_cli.config import _config_dir
+from scriptit_cli.errors import ScriptItError
 from scriptit_cli.output import emit, fail, fail_with, note, warn
-from scriptit_cli.remote import api_refusal
+from scriptit_cli.remote import RemoteClient, api_refusal
 from scriptit_cli.remote_auth import (
     RemoteAuthError,
     credentials_path,
@@ -526,19 +528,36 @@ class AuthCommands:
             return
         me = resp.json()
         profile_name = current_profile_name(profile)
-        payload = {
+        payload: Dict[str, Any] = {
             "logged_in": True,
             "api_url": api_url,
             "user": {"id": me.get("id"), "email": me.get("email")},
             "profile": profile_name,
             "credentials_file": credentials_path(),
         }
+        # A named home is where every command of this invocation works; the
+        # credential stays the person's.
+        working_in = None
+        if home.selected() is not None:
+            try:
+                working_in = RemoteClient(profile=profile, unstarted_home="describe").home
+            except ScriptItError as exc:
+                fail_with(exc)
+            if working_in is not None:
+                payload["service_account"] = working_in.describe()
 
         def _human() -> None:
             print(
                 f"Logged in to {api_url} as {me.get('email') or me.get('id')} "
                 f"(profile: {profile_name})"
             )
+            if working_in is not None:
+                started = (
+                    f"service account {working_in.service_account_id}"
+                    if working_in.service_account_id
+                    else "no sessions yet"
+                )
+                print(f"Working as {working_in.label()}: {started}; you {working_in.access}")
             print(f"Credentials file: {credentials_path()}")
 
         emit(payload, _human)
