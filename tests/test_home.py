@@ -398,6 +398,25 @@ def test_a_name_is_the_selected_organizations_own_workspace_first(backend) -> No
     assert client.service_account_id == "svc-support"
 
 
+def test_another_companys_listing_failing_leaves_a_selected_match_standing(
+    backend, monkeypatch
+) -> None:
+    fake = backend()
+    answer = fake.request
+
+    def request(method, url, headers=None, params=None, **kwargs):
+        if (params or {}).get("organization_id") == "org_nw":
+            raise remote.requests.ConnectionError("timed out")
+        return answer(method, url, headers=headers, params=params, **kwargs)
+
+    monkeypatch.setattr(fake, "request", request)
+    client = _client(home.HomeChoice("workspace", "Support", "--workspace"))
+    assert client.service_account_id == "svc-support"
+    # Without a match in the selected organization, the failure is the answer.
+    with pytest.raises(errors.RemoteError, match="timed out"):
+        _client(home.HomeChoice("workspace", "Legal", "--workspace"))
+
+
 def test_a_name_only_elsewhere_still_asks_for_an_id_when_two_share_it(backend) -> None:
     first = _workspace("ws_nw_a", "Ops", "org_nw", {"id": "svc-a", "access": "operate"})
     second = _workspace("ws_nw_b", "Ops", "org_nw", {"id": "svc-b", "access": "operate"})

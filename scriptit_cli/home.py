@@ -295,6 +295,12 @@ def _workspace_home(client: Any, organizations: List[Dict[str, Any]], wanted: st
     # with the person from other organizations.
     rows = listing(None)
     if not any(row.get("workspace_id") == wanted for row in rows):
+        local = any(
+            _reachable(row)
+            and _named(row, wanted, "name")
+            and row.get("organization_id") == selected_id
+            for row in rows
+        )
         for organization in organizations:
             if (
                 organization.get("is_active")
@@ -302,7 +308,14 @@ def _workspace_home(client: Any, organizations: List[Dict[str, Any]], wanted: st
                 or organization.get("status") == "archived"
             ):
                 continue
-            rows += listing(str(organization["organization_id"]))
+            try:
+                rows += listing(str(organization["organization_id"]))
+            except RemoteError:
+                # With a match of the selected organization's own, another
+                # company's listing could only find ``wanted`` as an id
+                # there; one that cannot be read leaves the match standing.
+                if not local:
+                    raise
 
     found = [row for row in rows if row.get("workspace_id") == wanted][:1] or [
         row for row in rows if _named(row, wanted, "name")
