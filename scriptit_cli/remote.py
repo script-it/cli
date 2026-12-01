@@ -33,6 +33,7 @@ from scriptit_cli.analytics import analytics
 from scriptit_cli.client import detect_client
 from scriptit_cli.config import _config_dir
 from scriptit_cli.errors import RemoteAuthError, RemoteError, ScriptItError
+from scriptit_cli.output import exit_code_for, report_error
 from scriptit_cli.remote_auth import get_fresh_id_token, load_credentials
 from scriptit_cli.util import update_json_file
 
@@ -284,18 +285,47 @@ def _iter_sse_events(lines: Iterable[bytes]) -> Iterable[Tuple[str, str, Optiona
         yield event_name, "\n".join(data_lines), event_id
 
 
-def _error_message(resp: requests.Response) -> str:
-    """An error response's own message: its JSON `message`, `error` or
-    `detail`, else the start of its text."""
+def _error_body(resp: requests.Response) -> Dict[str, Any]:
+    """An error response's JSON object, or an empty one."""
     try:
         body = resp.json()
     except ValueError:
-        body = None
-    if isinstance(body, dict):
-        for key in ("message", "error", "detail"):
-            if isinstance(body.get(key), str):
-                return body[key]
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _error_message(resp: requests.Response) -> str:
+    """An error response's own text, else the start of its body.
+
+    Script.it answers with RFC 9457 problem details: the text is ``detail``,
+    else ``title``. A deployment from before problem details answers with
+    ``message`` or ``error``, or nests them in a ``detail`` object, which is
+    read the same way.
+    """
+    body = _error_body(resp)
+    while body:
+        for key in ("detail", "message", "error", "title"):
+            value = body.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        nested = body.get("detail")
+        body = nested if isinstance(nested, dict) else {}
     return resp.text[:300]
+
+
+def api_refusal(what: str, resp: requests.Response) -> RemoteError:
+    """Script.it's refusal of a request, ``what`` naming it: an ``api_error``
+    with the refusal's text, its ``status_code``, and its ``code`` when it has
+    one (top level in problem details, in a ``detail`` object before them)."""
+    body = _error_body(resp)
+    while "code" not in body and isinstance(body.get("detail"), dict):
+        body = body["detail"]
+    members: Dict[str, Any] = {"status_code": resp.status_code}
+    if isinstance(body.get("code"), str):
+        members["code"] = body["code"]
+    return RemoteError(
+        f"{what} ({resp.status_code}): {_error_message(resp)}", type="api_error", **members
+    )
 
 
 def _wire_version(snapshot: Dict[str, Any]) -> Any:
@@ -440,7 +470,8 @@ class RemoteClient:
         if not creds:
             raise RemoteAuthError(
                 "not logged in — run `scriptit auth login` "
-                "(add `--api-url <origin>` for a self-hosted deployment)"
+                "(add `--api-url <origin>` for a self-hosted deployment)",
+                type="not_connected",
             )
         self.creds = creds
         self.api_url = str(creds["api_url"]).rstrip("/")
@@ -515,7 +546,7 @@ class RemoteClient:
             return cached
         resp = self.request("GET", "/api/v1/auth/me", wake_on_503=False, timeout=30)
         if resp.status_code != 200:
-            raise RemoteError(f"auth/me failed ({resp.status_code}): {resp.text[:300]}")
+            raise api_refusal("auth/me failed", resp)
         user_id = str(resp.json()["id"])
         self._cached_user_id = user_id
         return user_id
@@ -525,7 +556,7 @@ class RemoteClient:
     def list_sandboxes(self) -> List[Dict[str, Any]]:
         resp = self.request("GET", "/api/v1/sandbox/list", wake_on_503=False)
         if resp.status_code != 200:
-            raise RemoteError(f"sandbox list failed ({resp.status_code}): {resp.text[:300]}")
+            raise api_refusal("sandbox list failed", resp)
         return list(resp.json().get("sandboxes") or [])
 
     def ensure_sandbox(self, timeout_s: float = 240.0) -> str:
@@ -555,7 +586,7 @@ class RemoteClient:
             # of polling out the full deadline. 5xx stays retryable: resume
             # churn can surface transient server errors, and 429 asks to wait.
             if 400 <= resp.status_code < 500 and resp.status_code != 429:
-                raise RemoteError(f"sandbox init failed ({resp.status_code}): {resp.text[:300]}")
+                raise api_refusal("sandbox init failed", resp)
             status = body.get("status")
             if resp.status_code == 200 and status == "ready":
                 break
@@ -591,7 +622,7 @@ class RemoteClient:
             timeout=30,
         )
         if resp.status_code != 200:
-            raise RemoteError(f"agent context unavailable ({resp.status_code}): {resp.text[:300]}")
+            raise api_refusal("agent context unavailable", resp)
         try:
             body = resp.json()
         except ValueError as exc:
@@ -627,20 +658,18 @@ class RemoteClient:
             timeout=30,
         )
         if resp.status_code != 200:
-            raise RemoteError(f"session attribution failed ({resp.status_code}): {resp.text[:300]}")
+            raise api_refusal("session attribution failed", resp)
         return client
 
     def create_session(self, sandbox_id: str, client_tag: str = "cli") -> str:
         # Initialize is idempotent; retry through agent-boot races (425).
-        last = ""
         for _ in range(6):
             resp = self.request("POST", self._proxy(sandbox_id, "initialize"), json={}, timeout=60)
             if resp.status_code == 200:
                 break
-            last = f"{resp.status_code}: {resp.text[:200]}"
             time.sleep(3)
         else:
-            raise RemoteError(f"sandbox agent initialize failed ({last})")
+            raise api_refusal("sandbox agent initialize failed", resp)
         # A v1 bridge answers with the ACP initialize result and requires the
         # ACP session fields; a v2 bridge derives the session itself and
         # refuses unknown fields.
@@ -660,9 +689,7 @@ class RemoteClient:
                 if session_id:
                     break
             elif 400 <= resp.status_code < 500:
-                raise RemoteError(
-                    f"session/new failed ({resp.status_code}): {_error_message(resp)}"
-                )
+                raise api_refusal("session/new failed", resp)
             time.sleep(2)
         else:
             raise RemoteError("session/new failed")
@@ -845,7 +872,7 @@ class RemoteClient:
                 and detail.get("submission_state") != "not_submitted"
             ):
                 return None
-            raise RemoteError(f"shell dispatch failed ({resp.status_code}): {resp.text[:300]}")
+            raise api_refusal("shell dispatch failed", resp)
 
     def _shell_v2(
         self,
@@ -974,9 +1001,7 @@ class RemoteClient:
                         if result is not None:
                             raise RemoteError("shell output ended before its recorded size")
                 else:
-                    raise RemoteError(
-                        f"shell output failed ({resp.status_code}): {resp.text[:300]}"
-                    )
+                    raise api_refusal("shell output failed", resp)
             frame = events.poll(0.1)
             if frame is not None:
                 observe(*frame)
@@ -1104,16 +1129,21 @@ class RemoteClient:
         if not session_id:
             raise RemoteError(
                 f"no current session to resolve {path!r} against; run "
-                "`scriptit session new` first, or give an absolute path"
+                "`scriptit session new` first, or give an absolute path",
+                type="invalid_argument",
             )
         if not self.session_exists(sandbox_id, session_id):
             if source == "env":
                 raise RemoteError(
-                    f"session {session_id} (from {ENV_SESSION}) not found in sandbox {sandbox_id}"
+                    f"session {session_id} (from {ENV_SESSION}) not found in sandbox {sandbox_id}",
+                    type="session_not_found",
+                    session_id=session_id,
                 )
             raise RemoteError(
                 f"the current session {session_id} no longer exists; run "
-                "`scriptit session new` first, or give an absolute path"
+                "`scriptit session new` first, or give an absolute path",
+                type="session_not_found",
+                session_id=session_id,
             )
         return posixpath.normpath(posixpath.join(self.session_dir(session_id), relative))
 
@@ -1123,9 +1153,9 @@ class RemoteClient:
             "GET", f"/api/v1/file/{sandbox_id}/read", params={"path": path}, timeout=120
         )
         if resp.status_code == 404:
-            raise RemoteError(f"not found: {path}")
+            raise RemoteError(f"not found: {path}", type="file_not_found", path=path)
         if resp.status_code != 200:
-            raise RemoteError(f"read failed ({resp.status_code}): {resp.text[:300]}")
+            raise api_refusal("read failed", resp)
         return base64.b64decode(resp.json().get("content_base64") or "")
 
     def fs_write(self, sandbox_id: str, path: str, content: str) -> None:
@@ -1137,7 +1167,7 @@ class RemoteClient:
             timeout=120,
         )
         if resp.status_code != 200:
-            raise RemoteError(f"write failed ({resp.status_code}): {resp.text[:300]}")
+            raise api_refusal("write failed", resp)
 
     def fs_upload(self, sandbox_id: str, path: str, local_file: str) -> None:
         """Upload a local file into the sandbox (multipart, binary-safe)."""
@@ -1150,7 +1180,7 @@ class RemoteClient:
                 timeout=300,
             )
         if resp.status_code != 200:
-            raise RemoteError(f"upload failed ({resp.status_code}): {resp.text[:300]}")
+            raise api_refusal("upload failed", resp)
 
 
 # ---------------------------------------------------------------------------
@@ -1168,9 +1198,10 @@ def remote_dispatch_if_applicable(argv: List[str]) -> Optional[int]:
         return None
 
     if load_credentials() is None:
-        sys.stderr.write(
-            "scriptit: not connected to a sandbox. This command runs inside your "
-            "Script.it sandbox; run `scriptit auth login` first.\n"
+        report_error(
+            "not_connected",
+            "not connected to a sandbox. This command runs inside your "
+            "Script.it sandbox; run `scriptit auth login` first.",
         )
         return 2
 
@@ -1180,10 +1211,15 @@ def remote_dispatch_if_applicable(argv: List[str]) -> Optional[int]:
         _, exit_code = client.shell(command)
         return exit_code if exit_code is not None else _unknown_exit()
     except ScriptItError as exc:
-        sys.stderr.write(f"scriptit: {exc}\n")
-        return 1
+        return _report(exc)
     except KeyboardInterrupt:
         return _interrupted_exit()
+
+
+def _report(error: ScriptItError) -> int:
+    """Report a failure this client ends itself, and return its exit code."""
+    report_error(error.type, str(error), **error.members)
+    return exit_code_for(error.type)
 
 
 # Exit status when the command ran but its real status is unknowable. Unknown is
@@ -1202,18 +1238,20 @@ def _interrupted_exit() -> int:
     after the local process goes away — say so, since the next thing the
     caller does is usually re-run it.
     """
-    sys.stderr.write(
-        "scriptit: interrupted — the command may still be running in your "
+    report_error(
+        "interrupted",
+        "interrupted — the command may still be running in your "
         "sandbox. Check `scriptit session current` / `scriptit list` before "
-        "re-running.\n"
+        "re-running.",
     )
     return INTERRUPTED_EXIT_CODE
 
 
 def _unknown_exit() -> int:
-    sys.stderr.write(
-        f"scriptit: command completed but its exit status is unknown — exiting {UNKNOWN_EXIT_CODE}; "
-        "check the session before re-running\n"
+    report_error(
+        "exit_status_unknown",
+        f"command completed but its exit status is unknown — exiting {UNKNOWN_EXIT_CODE}; "
+        "check the session before re-running",
     )
     return UNKNOWN_EXIT_CODE
 
@@ -1229,11 +1267,15 @@ def _parse_timeout(value: str) -> float:
     try:
         seconds = float(value)
     except ValueError:
-        raise RemoteError(f"--timeout expects seconds, got {value!r}") from None
+        raise RemoteError(
+            f"--timeout expects seconds, got {value!r}", type="invalid_argument"
+        ) from None
     if not math.isfinite(seconds):
-        raise RemoteError(f"--timeout expects a finite number of seconds, got {value!r}")
+        raise RemoteError(
+            f"--timeout expects a finite number of seconds, got {value!r}", type="invalid_argument"
+        )
     if seconds <= 0:
-        raise RemoteError("--timeout must be greater than zero")
+        raise RemoteError("--timeout must be greater than zero", type="invalid_argument")
     return seconds
 
 
@@ -1257,7 +1299,7 @@ def _parse_exec_options(argv: List[str]) -> Tuple[List[str], Optional[str], Opti
             # the flag swallow it and the real command run with a bogus
             # setting. A missing value would otherwise run the flag itself.
             if len(args) < 2 or args[1] == "--":
-                raise RemoteError(f"{token} needs a value")
+                raise RemoteError(f"{token} needs a value", type="invalid_argument")
             value, args = args[1], args[2:]
         elif "=" in token and flags.get(token.split("=", 1)[0]) is not None:
             head, value = token.split("=", 1)
@@ -1266,7 +1308,7 @@ def _parse_exec_options(argv: List[str]) -> Tuple[List[str], Optional[str], Opti
             break
         if name == "cwd":
             if not value:
-                raise RemoteError("--cwd needs a directory")
+                raise RemoteError("--cwd needs a directory", type="invalid_argument")
             cwd = value
         else:
             timeout = _parse_timeout(value)
@@ -1280,14 +1322,13 @@ def remote_exec(argv: List[str]) -> int:
     try:
         args, cwd, command_timeout, help_requested = _parse_exec_options(argv)
     except RemoteError as exc:
-        sys.stderr.write(f"scriptit: {exc}\n")
-        return 2
-    if help_requested or not args:
-        stream = sys.stdout if help_requested else sys.stderr
-        stream.write("usage: scriptit exec [--cwd DIR] [--timeout SECS] -- <command...>\n")
-        if help_requested:
-            stream.write("Run a shell command in the current sandbox session.\n")
-            return 0
+        return _report(exc)
+    usage = "usage: scriptit exec [--cwd DIR] [--timeout SECS] -- <command...>"
+    if help_requested:
+        sys.stdout.write(f"{usage}\nRun a shell command in the current sandbox session.\n")
+        return 0
+    if not args:
+        report_error("invalid_argument", usage)
         return 2
     try:
         client = RemoteClient()
@@ -1300,7 +1341,6 @@ def remote_exec(argv: List[str]) -> int:
         )
         return exit_code if exit_code is not None else _unknown_exit()
     except ScriptItError as exc:
-        sys.stderr.write(f"scriptit: {exc}\n")
-        return 1
+        return _report(exc)
     except KeyboardInterrupt:
         return _interrupted_exit()

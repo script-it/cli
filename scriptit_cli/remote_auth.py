@@ -323,7 +323,7 @@ def get_fresh_id_token(creds: Optional[Dict[str, Any]] = None) -> str:
     """
     creds = creds or load_credentials()
     if not creds:
-        raise RemoteAuthError("not logged in — run `scriptit auth login`")
+        raise RemoteAuthError("not logged in — run `scriptit auth login`", type="not_connected")
     expires_at = float(creds.get("id_token_expires_at") or 0)
     if creds.get("id_token") and expires_at - time.time() > _REFRESH_MARGIN_SECONDS:
         return str(creds["id_token"])

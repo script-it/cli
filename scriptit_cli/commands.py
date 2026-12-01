@@ -16,8 +16,8 @@ from scriptit_cli import MIN_SANDBOX_CLI_VERSION
 from scriptit_cli.analytics import analytics
 from scriptit_cli.client import detect_client
 from scriptit_cli.errors import ScriptItError
-from scriptit_cli.output import emit, fail
-from scriptit_cli.remote import ENV_SESSION, RemoteClient, update_state
+from scriptit_cli.output import emit, fail, fail_with
+from scriptit_cli.remote import ENV_SESSION, RemoteClient, api_refusal, update_state
 
 
 def _session_urls(client: RemoteClient, session_id: Optional[str]) -> Dict[str, Optional[str]]:
@@ -46,7 +46,7 @@ def _client_or_exit() -> RemoteClient:
     try:
         return RemoteClient()
     except ScriptItError as exc:
-        fail(str(exc))
+        fail_with(exc)
 
 
 def _run(fn, *args: Any, **kwargs: Any) -> Any:
@@ -54,8 +54,10 @@ def _run(fn, *args: Any, **kwargs: Any) -> Any:
     # an unwritable path) — formatted like transport errors, no traceback.
     try:
         return fn(*args, **kwargs)
-    except (ScriptItError, OSError) as exc:
-        fail(str(exc))
+    except ScriptItError as exc:
+        fail_with(exc)
+    except OSError as exc:
+        fail(str(exc), type="file_error")
 
 
 def show_context() -> None:
@@ -64,9 +66,13 @@ def show_context() -> None:
     sandbox_id = _run(client.ensure_sandbox)
     session_id, _, _ = client.anchor()
     if not session_id:
-        fail("no current session; run `scriptit session new` first")
+        fail("no current session; run `scriptit session new` first", type="invalid_argument")
     if not _run(client.session_exists, sandbox_id, session_id):
-        fail(f"session {session_id} not found in sandbox {sandbox_id}")
+        fail(
+            f"session {session_id} not found in sandbox {sandbox_id}",
+            type="session_not_found",
+            session_id=session_id,
+        )
     attributed_client = _run(client.ensure_session_attribution, sandbox_id, session_id)
     if attributed_client:
         update_state(client.state_key, client=attributed_client)
@@ -207,7 +213,11 @@ class SessionCommands:
         client = _client_or_exit()
         sandbox_id = _run(client.ensure_sandbox)
         if not _run(client.session_exists, sandbox_id, session_id):
-            fail(f"session {session_id} not found in sandbox {sandbox_id}")
+            fail(
+                f"session {session_id} not found in sandbox {sandbox_id}",
+                type="session_not_found",
+                session_id=session_id,
+            )
         attributed_client = _run(client.ensure_session_attribution, sandbox_id, session_id)
         update_state(
             client.state_key,
@@ -237,7 +247,7 @@ class SessionCommands:
             timeout=60,
         )
         if resp.status_code != 200:
-            fail(f"sessions list failed ({resp.status_code})")
+            fail_with(api_refusal("sessions list failed", resp))
         sessions = resp.json().get("sessions") or []
         current, _, _ = client.anchor()
 

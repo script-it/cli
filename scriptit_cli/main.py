@@ -126,17 +126,20 @@ def _route(argv: List[str]) -> int:
 def _ensure_json_error(code: int) -> None:
     """Keep the ``--json`` contract on a failure that never reached `output`.
 
-    `fail()` writes ``{"error": ...}`` for everything this client rejects
+    `fail()` writes the error object for everything this client rejects
     itself, but Fire answers a bad command line by printing usage and exiting
     on its own. Without this, `scriptit session use --json` exits 2 with an
     empty stdout — a caller parsing stdout gets nothing to parse, which is
     exactly what the contract exists to prevent. Fire's own message is already
-    on stderr, where a non-result belongs.
+    on stderr, where a non-result belongs; its exit 2 is a command called wrong.
     """
     if not output.json_mode() or output.emitted():
         return
     json.dump(
-        {"error": f"command failed (exit {code}); see stderr for details"},
+        output.error_object(
+            "invalid_argument" if code == 2 else "failed",
+            f"command failed (exit {code}); see stderr for details",
+        ),
         sys.stdout,
         indent=2,
     )

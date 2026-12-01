@@ -275,9 +275,21 @@ scriptit sandbox status --json | jq -r '.sandboxes[].state'
 scriptit context --json | jq -r '.skills'
 ```
 
-On failure the document is `{"error": "..."}` and the exit code is non-zero —
-including when the argument parser is the thing that rejected the command, so
-there is no case where stdout comes back empty.
+On failure the document is the error object Script.it's own CLI reports, and
+the exit code is non-zero — including when the argument parser is the thing that
+rejected the command, so there is no case where stdout comes back empty:
+
+```json
+{"error": {"type": "api_error", "message": "read failed (403): ...", "status_code": 403}}
+```
+
+`type` names the class of error, for a caller to branch on: `invalid_argument`,
+`not_connected`, `auth_failed`, `api_error` (Script.it refused the request, with
+its `status_code` and its `code` when it has one), `transport_error`,
+`session_not_found`, `file_not_found`, `file_error`. `message` is for a person.
+A forwarded command or `exec` that this client ends itself — not connected, a
+refused request, an interrupt — writes the same object as its last stderr line,
+where Script.it's CLI writes its own.
 
 `auth login --json` still opens a browser and prints its progress, but to
 stderr; the document it returns is the resulting login. `fs read` is the one
@@ -342,7 +354,7 @@ platform instead of being copied into each CLI release.
 | Code | Meaning |
 |---|---|
 | the command's own | forwarded verbatim, exactly as it exited |
-| `2` | not connected — run `scriptit auth login` |
+| `2` | called wrong (`invalid_argument`), or not connected (`not_connected`) — run `scriptit auth login` |
 | `124` | `--timeout` expired; the command was stopped |
 | `125` | it ran, but its status could not be recovered. **Not success.** |
 | `130` | you interrupted the client; the command may still be running |

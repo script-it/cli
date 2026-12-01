@@ -6,13 +6,19 @@ pipe stdout straight into a parser without stripping chatter first, which
 matters here because the usual caller is an agent.
 
 Human mode is unchanged: prose on stdout, errors on stderr.
+
+A failure is the error object the sandbox's own CLI reports,
+``{"error": {"type", "message", ...}}``: the one document in JSON mode, and the
+last stderr line of a forwarded command or ``exec`` (``report_error``).
 """
 
 from __future__ import annotations
 
 import json
 import sys
-from typing import Any, Callable, NoReturn
+from typing import Any, Callable, Dict, NoReturn
+
+from scriptit_cli.errors import ScriptItError
 
 _json_mode = False
 _emitted = False
@@ -62,8 +68,24 @@ def warn(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
-def fail(message: str, code: int = 1) -> NoReturn:
-    """Report an error and exit.
+# A failure that asks the caller to do something first exits 2, as the
+# sandbox's CLI does for a command called wrong; every other failure exits 1.
+_CALLER_TYPES = frozenset({"invalid_argument", "not_connected"})
+
+
+def exit_code_for(type: str) -> int:
+    """The exit code of a failure of ``type``."""
+    return 2 if type in _CALLER_TYPES else 1
+
+
+def error_object(type: str, message: str, **members: Any) -> Dict[str, Any]:
+    """A failure as the sandbox's CLI reports one: its ``type``, its
+    ``message`` and the values that came with it."""
+    return {"error": {"type": type, "message": message, **members}}
+
+
+def fail(message: str, *, type: str = "failed", **members: Any) -> NoReturn:
+    """Report an error and exit with its type's code (``exit_code_for``).
 
     In JSON mode this is still the one document on stdout — a caller that
     parses stdout gets a structured reason instead of an empty stream plus
@@ -71,9 +93,22 @@ def fail(message: str, code: int = 1) -> NoReturn:
     """
     global _emitted
     if _json_mode:
-        json.dump({"error": message}, sys.stdout, indent=2)
+        json.dump(error_object(type, message, **members), sys.stdout, indent=2)
         sys.stdout.write("\n")
         _emitted = True
     else:
         print(f"Error: {message}", file=sys.stderr)
-    sys.exit(code)
+    sys.exit(exit_code_for(type))
+
+
+def fail_with(error: ScriptItError) -> NoReturn:
+    """Report a ``ScriptItError`` with its own type and values, and exit."""
+    fail(str(error), type=error.type, **error.members)
+
+
+def report_error(type: str, message: str, **members: Any) -> None:
+    """A failure of a forwarded command or of ``exec`` that this client
+    ends itself: its error object as one stderr line, where the sandbox's
+    CLI writes its own."""
+    sys.stderr.write(json.dumps(error_object(type, message, **members)) + "\n")
+    sys.stderr.flush()
