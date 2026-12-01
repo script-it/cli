@@ -267,30 +267,31 @@ That is also how an agent harness gives each task its own transcript.
 A shared workspace and the organization itself each have their own sessions,
 sandbox, triggers and connections, which belong to the workspace or the
 organization rather than to one person: the app's workspace sessions and
-organization sessions, which its Switch account menu works as. Name one before
-the command to work there with your own login:
+organization sessions, which its Switch account menu works as. Each is a
+service account. List the ones you can work as, then name one by its id
+before the command to work there with your own login:
 
 ```bash
-scriptit --workspace Support session new                # a shared workspace's, by name or id
-scriptit --workspace Support exec -- ls
-scriptit --organization-sessions trigger list           # your selected organization's
-scriptit --organization-sessions=Acme session list      # another organization's, by name or id
+scriptit auth accounts                                  # your organizations, and the service accounts under each
+scriptit --service-account svc-1234 session new         # work as one
+scriptit --service-account svc-1234 exec -- ls
 ```
 
-An organization is named only after `=`: the word after a bare
-`--organization-sessions` is always the command. `SCRIPTIT_WORKSPACE` and
-`SCRIPTIT_ORGANIZATION_SESSIONS` name one for every command of a process
-instead; in the latter, `1` is your selected organization's sessions and any
-other value an organization's name or id.
+```text
+Acme (org_9f2c): your own account [selected, working as]
+  Acme (organization sessions)  svc-77a1  operate
+  Support (workspace sessions)  svc-1234  operate
+Personal (org_41d0): your own account
+```
 
-A workspace name is looked up in the organization selected in the app first,
-then in your other organizations. Each place keeps its own current session,
-separate from your own. What you may do there is what the app allows: a
-workspace's editors work in its sessions, and its readers can only watch them
-when the workspace lets them. A place's first session starts it, so commands
-that start no session (`fs`, `session list`) answer that it has no sessions yet
-until one does. `scriptit --workspace Support auth status` shows where commands
-would run.
+`SCRIPTIT_SERVICE_ACCOUNT=<id>` names one for every command of a process
+instead. Each service account keeps its own current session, separate from
+your own. What you may do there is what the app allows: a workspace's editors
+work in its sessions, and its readers can only watch them when the workspace
+lets them. A workspace whose sessions nobody has started has no service
+account yet, so it is not listed; its first session in the app starts it.
+`scriptit --service-account svc-1234 auth status` shows what commands would
+run as.
 
 ### Machine-readable output
 
@@ -395,8 +396,7 @@ platform instead of being copied into each CLI release.
 |---|---|
 | `SCRIPTIT_PROFILE` | use a named profile for one invocation |
 | `SCRIPTIT_SESSION` | run in a named session for one invocation |
-| `SCRIPTIT_WORKSPACE` | work in a shared workspace's sessions, like `--workspace` |
-| `SCRIPTIT_ORGANIZATION_SESSIONS` | work in an organization's sessions: `1` for the selected one, or its name or id |
+| `SCRIPTIT_SERVICE_ACCOUNT` | work as a service account (a workspace's or organization's sessions) by its id, like `--service-account`; `scriptit auth accounts` lists them |
 | `SCRIPTIT_CLIENT` | label the session with the agent driving it (`claude-code`, `codex`, …) |
 | `XDG_CONFIG_HOME` | where credentials and state live (default `~/.config`) |
 

@@ -126,23 +126,21 @@ machine. Every other Script.it verb is forwarded to the CLI in the sandbox.
 
 When the user asks to work as a shared workspace's sessions or their
 organization's (the app's Switch account menu calls them workspace sessions
-and organization sessions), put the place before the command, on every
-command of that work:
+and organization sessions), each is a service account with its own sessions,
+sandbox, triggers and connections:
 
-- `scriptit --workspace <name or id> <command>` — a shared workspace's
-  sessions, sandbox, triggers and connections.
-- `scriptit --organization-sessions <command>` — the sessions of the
-  organization selected in the app; `--organization-sessions=<name or id>`
-  names another (only after `=`: the word after the bare option is the
-  command).
-- `SCRIPTIT_WORKSPACE` or `SCRIPTIT_ORGANIZATION_SESSIONS` (`1` for the
-  selected organization's, or a name or id) set the same for every command.
+- `scriptit auth accounts` — the accounts the user can work as: each
+  organization they belong to and, under it, the service accounts they reach
+  there, each with its workspace or organization, its id and whether they may
+  work there (`operate`) or only watch (`watch`).
+- `scriptit --service-account <id> <command>` — work as that one; put it
+  before the command, on every command of that work.
+  `SCRIPTIT_SERVICE_ACCOUNT=<id>` sets the same for every command.
 
-Each place has its own current session, so start with `session new` there and
-fetch its `context`. A place with no sessions yet is started by its first
-`session new`, `exec` or forwarded command. `auth status` with the option
-shows where commands run and whether the user may work there (`operate`) or
-only watch (`watch`).
+Each service account has its own current session, so start with `session new`
+there and fetch its `context`. One the list does not show has no sessions
+yet: its first session is started in the app. `auth status` with the option
+shows what commands run as.
 
 ## Showing the user their script
 

@@ -17,19 +17,18 @@ def isolate_scriptit_config_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def isolate_home_selection(monkeypatch):
+def isolate_service_account_selection(monkeypatch):
     """Start every test in the person's own account.
 
-    The home an invocation works in is process-global state set by ``main``,
-    and a developer's shell may name one in the environment.
+    The service account an invocation works as is process-global state set by
+    ``main``, and a developer's shell may name one in the environment.
     """
-    from scriptit_cli import home
+    from scriptit_cli import accounts
 
-    monkeypatch.delenv(home.ENV_WORKSPACE, raising=False)
-    monkeypatch.delenv(home.ENV_ORGANIZATION, raising=False)
-    home.select(None)
+    monkeypatch.delenv(accounts.ENV_SERVICE_ACCOUNT, raising=False)
+    accounts.select(None)
     yield
-    home.select(None)
+    accounts.select(None)
 
 
 @pytest.fixture(autouse=True)

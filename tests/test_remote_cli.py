@@ -415,7 +415,7 @@ def test_agent_context_is_required_unless_context_was_explicitly_disabled() -> N
 
 
 class _FakeClient:
-    home = None
+    service_account = None
     service_account_id = None
 
     def __init__(self, app_url: str) -> None:

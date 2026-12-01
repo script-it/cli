@@ -17,7 +17,7 @@ from typing import List, NoReturn, Tuple
 
 import fire
 
-from scriptit_cli import __version__, home, output, update_check
+from scriptit_cli import __version__, accounts, output, update_check
 from scriptit_cli.analytics import analytics, safe_command
 from scriptit_cli.auth import AuthCommands
 from scriptit_cli.commands import FsCommands, SandboxCommands, SessionCommands, show_context
@@ -81,11 +81,10 @@ class ScriptIt:
         scriptit session new|use|current|list
         scriptit sandbox status|wake
 
-    Work as workspace or organization sessions, before the command:
-        scriptit --workspace <id or name> ...  # a shared workspace's sessions
-        scriptit --organization-sessions ...   # your selected organization's
-        scriptit --organization-sessions=<id or name> ...
-        (or SCRIPTIT_WORKSPACE / SCRIPTIT_ORGANIZATION_SESSIONS)
+    Work as workspace or organization sessions (a service account):
+        scriptit auth accounts                 # the accounts you can work as
+        scriptit --service-account <id> ...    # before the command
+        (or SCRIPTIT_SERVICE_ACCOUNT=<id>)
 
     Add --json to any of this client's own commands for machine-readable
     output: stdout becomes one JSON document, everything else goes to stderr.
@@ -153,10 +152,11 @@ def _ensure_json_error(code: int) -> None:
     sys.stdout.write("\n")
 
 
-def _fail_before_the_command(error: home.HomeOptionError) -> NoReturn:
-    """Report a home option set wrong as the command after it reports its own
-    failures: a forwarded verb's or ``exec``'s as one stderr line, since its
-    stdout is the sandbox's, and a client command's by its ``--json``."""
+def _fail_before_the_command(error: accounts.OptionError) -> NoReturn:
+    """Report the service account option set wrong as the command after it
+    reports its own failures: a forwarded verb's or ``exec``'s as one stderr
+    line, since its stdout is the sandbox's, and a client command's by its
+    ``--json``."""
     rest = error.rest
     command = rest[0] if rest and not rest[0].startswith("-") else None
     if command is not None and (command == "exec" or command not in CLIENT_COMMANDS):
@@ -168,10 +168,10 @@ def _fail_before_the_command(error: home.HomeOptionError) -> NoReturn:
 
 def main() -> None:
     try:
-        argv, choice = home.extract_home_options(sys.argv[1:], dict(os.environ))
-    except home.HomeOptionError as exc:
+        argv, choice = accounts.extract_options(sys.argv[1:], dict(os.environ))
+    except accounts.OptionError as exc:
         _fail_before_the_command(exc)
-    home.select(choice)
+    accounts.select(choice)
     argv, json_mode = extract_json_flag(argv)
     set_json_mode(json_mode)
 

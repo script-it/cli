@@ -30,7 +30,7 @@ from typing import Any, Dict, Optional
 
 import requests
 
-from scriptit_cli import home
+from scriptit_cli import accounts as service_accounts
 from scriptit_cli.analytics import analytics
 from scriptit_cli.client import detect_client
 from scriptit_cli.config import _config_dir
@@ -535,32 +535,65 @@ class AuthCommands:
             "profile": profile_name,
             "credentials_file": credentials_path(),
         }
-        # A named home is where every command of this invocation works; the
-        # credential stays the person's.
-        working_in = None
-        if home.selected() is not None:
+        # A named service account is what every command of this invocation
+        # works as; the credential stays the person's.
+        working_as = None
+        if service_accounts.selected() is not None:
             try:
-                working_in = RemoteClient(profile=profile, unstarted_home="describe").home
+                working_as = RemoteClient(profile=profile).service_account
             except ScriptItError as exc:
                 fail_with(exc)
-            if working_in is not None:
-                payload["service_account"] = working_in.describe()
+            if working_as is not None:
+                payload["service_account"] = working_as.describe()
 
         def _human() -> None:
             print(
                 f"Logged in to {api_url} as {me.get('email') or me.get('id')} "
                 f"(profile: {profile_name})"
             )
-            if working_in is not None:
-                started = (
-                    f"service account {working_in.service_account_id}"
-                    if working_in.service_account_id
-                    else "no sessions yet"
-                )
-                print(f"Working as {working_in.label()}: {started}; you {working_in.access}")
+            if working_as is not None:
+                print(f"Working as {working_as.label()} ({working_as.id}); you {working_as.access}")
             print(f"Credentials file: {credentials_path()}")
 
         emit(payload, _human)
+
+    def accounts(self, profile: Optional[str] = None) -> None:
+        """List the accounts you can work as: your own in each organization, and
+        under it the workspace and organization sessions (service accounts) you
+        reach there. Work as one with --service-account <id>."""
+        choice = service_accounts.selected()
+        try:
+            listed = service_accounts.list_accounts(RemoteClient(profile=profile, as_person=True))
+        except ScriptItError as exc:
+            fail_with(exc)
+            return
+        working_as = (
+            choice.id
+            if choice is not None
+            else next((entry["id"] for entry in listed if entry["selected"]), None)
+        )
+
+        def _human() -> None:
+            for organization in listed:
+                marks = [
+                    mark
+                    for mark, on in (
+                        ("selected", organization["selected"]),
+                        ("working as", organization["id"] == working_as),
+                    )
+                    if on
+                ]
+                suffix = f" [{', '.join(marks)}]" if marks else ""
+                print(f"{organization['name']} ({organization['id']}): your own account{suffix}")
+                for account in organization["service_accounts"]:
+                    mark = " [working as]" if account["id"] == working_as else ""
+                    print(
+                        f"  {account['name']} ({account['home']['type']} sessions)  "
+                        f"{account['id']}  {account['access']}{mark}"
+                    )
+            print(f"Work as one with: scriptit {service_accounts.OPTION} <id> <command>")
+
+        emit({"working_as": working_as, "organizations": listed}, _human)
 
     def logout(self, profile: Optional[str] = None, all_profiles: bool = False) -> None:
         """Forget stored credentials (current profile; --all-profiles for every one)."""

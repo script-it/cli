@@ -124,15 +124,15 @@ def test_a_real_invocation_leaks_nothing_from_its_arguments(collector, monkeypat
     assert event["properties"]["ok"] is False
 
 
-def test_a_home_named_for_the_invocation_stays_out_of_its_event(collector, monkeypatch):
-    """A workspace name is the team's, like a script name: the event carries
-    the command under it, and the name nowhere."""
+def test_a_service_account_named_for_the_invocation_stays_out_of_its_event(collector, monkeypatch):
+    """The event carries the command under the option, and the service
+    account's id nowhere."""
     from scriptit_cli import main as main_mod
 
     monkeypatch.setattr(
         main_mod.sys,
         "argv",
-        ["scriptit", "--workspace", "Acquisitions Q3", "trigger", "list"],
+        ["scriptit", "--service-account", "svc-Acquisitions", "trigger", "list"],
     )
     monkeypatch.setattr(main_mod, "remote_dispatch_if_applicable", lambda argv: 0)
 
