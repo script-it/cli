@@ -285,6 +285,49 @@ def test_main_reports_a_bad_option_of_a_forwarded_command_on_stderr(
     assert json.loads(err.strip().splitlines()[-1])["error"]["type"] == "invalid_argument"
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("session", "new", "--service-account", "svc-1"),
+        ("session", "--service-account=svc-1", "new"),
+        ("fs", "push", "a.txt", "--service-account", "svc-1"),
+    ],
+)
+def test_the_option_after_a_client_command_is_refused_before_it_runs(
+    monkeypatch, capsys, argv
+) -> None:
+    """Fire would run the command as the person, then complain about the
+    argument it could not use."""
+    from scriptit_cli import main as main_mod
+
+    monkeypatch.setattr(main_mod, "_route", lambda argv: pytest.fail("the command ran"))
+    code, _, err = _main_fails(monkeypatch, capsys, *argv)
+    assert code == 2
+    assert "--service-account goes before the command" in err
+
+
+def test_the_option_inside_execs_options_is_refused_on_stderr(monkeypatch, capsys) -> None:
+    """Without the refusal, exec would run `--service-account x -- ls` in
+    the person's sandbox."""
+    from scriptit_cli import main as main_mod
+
+    monkeypatch.setattr(main_mod, "_route", lambda argv: pytest.fail("the command ran"))
+    code, out, err = _main_fails(monkeypatch, capsys, "exec", "--service-account", "x", "--", "ls")
+    assert code == 2
+    assert out == ""
+    assert json.loads(err.strip().splitlines()[-1])["error"]["type"] == "invalid_argument"
+
+
+def test_the_option_in_a_payload_or_a_forwarded_verb_is_left_alone() -> None:
+    from scriptit_cli import main as main_mod
+
+    for argv in (
+        ["exec", "--", "scriptit", "--service-account", "x"],
+        ["trigger", "enable", "--service-account", "x"],
+    ):
+        assert main_mod._misplaced_option(argv) is None
+
+
 def test_main_reports_a_bad_option_without_a_command_in_words(monkeypatch, capsys) -> None:
     code, out, err = _main_fails(monkeypatch, capsys, "--service-account", "--json")
     assert code == 2
@@ -338,6 +381,18 @@ def test_an_id_the_person_does_not_reach_says_how_to_list_them(backend) -> None:
         _client("svc-nope")
     assert "scriptit auth accounts" in str(exc.value)
     assert "--service-account" in str(exc.value)
+
+
+def test_one_the_person_may_only_watch_starts_no_sandbox(backend) -> None:
+    fake = backend()
+    client = _client("svc-org")
+
+    with pytest.raises(errors.RemoteError) as exc:
+        client.ensure_sandbox()
+
+    assert exc.value.type == "service_account_watch_only"
+    assert "only watch Acme (organization sessions)" in str(exc.value)
+    assert not [call for call in fake.calls if call[1].startswith("/api/v1/sandbox")]
 
 
 def test_a_service_account_keeps_its_own_sandbox_and_anchor_session(backend) -> None:
@@ -438,6 +493,19 @@ def test_auth_accounts_lists_them_as_the_person_even_while_working_as_one(
     assert result["working_as"] == "svc-support"
     assert [entry["id"] for entry in result["organizations"]] == ["org_acme", "org_nw", "org_me"]
     assert all(accounts.SERVICE_ACCOUNT_HEADER not in headers for *_, headers in fake.calls)
+
+
+def test_auth_accounts_does_not_report_an_unlisted_id_as_where_it_works(backend, capsys) -> None:
+    from scriptit_cli import auth, output
+
+    backend()
+    accounts.select(accounts.Choice("svc-typo", accounts.ENV_SERVICE_ACCOUNT))
+    output.set_json_mode(True)
+    auth.AuthCommands().accounts()
+
+    out, err = capsys.readouterr()
+    assert json.loads(out)["working_as"] is None
+    assert "SCRIPTIT_SERVICE_ACCOUNT names svc-typo" in err
 
 
 def test_auth_accounts_marks_the_selected_organization_in_words(backend, capsys) -> None:

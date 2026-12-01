@@ -567,11 +567,14 @@ class AuthCommands:
         except ScriptItError as exc:
             fail_with(exc)
             return
-        working_as = (
-            choice.id
-            if choice is not None
-            else next((entry["id"] for entry in listed if entry["selected"]), None)
-        )
+        working_as = next((entry["id"] for entry in listed if entry["selected"]), None)
+        if choice is not None:
+            listed_ids = {entry["id"] for entry in listed} | {
+                account["id"] for entry in listed for account in entry["service_accounts"]
+            }
+            working_as = choice.id if choice.id in listed_ids else None
+            if working_as is None:
+                warn(f"{choice.source} names {choice.id}, which is not an account listed here")
 
         def _human() -> None:
             for organization in listed:

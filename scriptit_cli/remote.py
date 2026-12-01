@@ -595,6 +595,14 @@ class RemoteClient:
 
     def ensure_sandbox(self, timeout_s: float = 240.0) -> str:
         """A ready sandbox id — creating (via /sandbox/init) or waking as needed."""
+        account = self.service_account
+        if account is not None and account.access != "operate":
+            # Starting or waking its sandbox changes it, which a watcher may not.
+            raise RemoteError(
+                f"you can only watch {account.label()}; the CLI works as a service account "
+                "you may work in (operate)",
+                type="service_account_watch_only",
+            )
         state = load_state(self.state_key)
         deadline = time.time() + timeout_s
 

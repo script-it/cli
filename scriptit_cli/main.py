@@ -13,7 +13,7 @@ import json
 import os
 import sys
 import time
-from typing import List, NoReturn, Tuple
+from typing import List, NoReturn, Optional, Tuple
 
 import fire
 
@@ -166,11 +166,33 @@ def _fail_before_the_command(error: accounts.OptionError) -> NoReturn:
     fail_with(error)
 
 
+def _misplaced_option(argv: List[str]) -> Optional[accounts.OptionError]:
+    """``--service-account`` among a client command's own arguments, where it
+    would otherwise run the command as the person: it goes before the
+    command. A forwarded verb's arguments are its own, and anything after
+    ``--`` is payload."""
+    if not argv or argv[0] not in CLIENT_COMMANDS:
+        return None
+    head = argv[: argv.index("--")] if "--" in argv else argv
+    if any(
+        token == accounts.OPTION or token.startswith(f"{accounts.OPTION}=") for token in head[1:]
+    ):
+        return accounts.OptionError(
+            f"{accounts.OPTION} goes before the command: "
+            f"scriptit {accounts.OPTION} <id> {argv[0]} ...",
+            argv,
+        )
+    return None
+
+
 def main() -> None:
     try:
         argv, choice = accounts.extract_options(sys.argv[1:], dict(os.environ))
     except accounts.OptionError as exc:
         _fail_before_the_command(exc)
+    misplaced = _misplaced_option(argv)
+    if misplaced is not None:
+        _fail_before_the_command(misplaced)
     accounts.select(choice)
     argv, json_mode = extract_json_flag(argv)
     set_json_mode(json_mode)

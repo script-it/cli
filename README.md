@@ -285,10 +285,11 @@ Personal (org_41d0): your own account
 ```
 
 `SCRIPTIT_SERVICE_ACCOUNT=<id>` names one for every command of a process
-instead. Each service account keeps its own current session, separate from
-your own. What you may do there is what the app allows: a workspace's editors
-work in its sessions, and its readers can only watch them when the workspace
-lets them. A workspace whose sessions nobody has started has no service
+instead. Put it before the command: after a command it is refused. Each
+service account keeps its own current session, separate from your own. The
+CLI works as one you may work in (`operate`, a workspace's editors); one you
+may only watch is listed with `watch`, and commands that need its sandbox
+refuse it. A workspace whose sessions nobody has started has no service
 account yet, so it is not listed; its first session in the app starts it.
 `scriptit --service-account svc-1234 auth status` shows what commands would
 run as.

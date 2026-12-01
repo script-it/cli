@@ -134,7 +134,8 @@ sandbox, triggers and connections:
   there, each with its workspace or organization, its id and whether they may
   work there (`operate`) or only watch (`watch`).
 - `scriptit --service-account <id> <command>` — work as that one; put it
-  before the command, on every command of that work.
+  before the command, on every command of that work. It needs `operate`: one
+  the user may only watch cannot run sandbox commands.
   `SCRIPTIT_SERVICE_ACCOUNT=<id>` sets the same for every command.
 
 Each service account has its own current session, so start with `session new`
