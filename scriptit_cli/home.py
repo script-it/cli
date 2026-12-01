@@ -181,9 +181,7 @@ def _rows(body: Any, what: str) -> List[Dict[str, Any]]:
     return [row for row in body if isinstance(row, dict)]
 
 
-def _matches(row: Dict[str, Any], wanted: str, id_key: str, *name_keys: str) -> bool:
-    if row.get(id_key) == wanted:
-        return True
+def _named(row: Dict[str, Any], wanted: str, *name_keys: str) -> bool:
     folded = wanted.casefold()
     return any(isinstance(row.get(key), str) and row[key].casefold() == folded for key in name_keys)
 
@@ -195,7 +193,7 @@ def _pick(
     by_id = [row for row in rows if row.get(id_key) == wanted]
     if by_id:
         return by_id[:1]
-    return [row for row in rows if _matches(row, wanted, id_key, *name_keys)]
+    return [row for row in rows if _named(row, wanted, *name_keys)]
 
 
 def _home(type_: str, row: Dict[str, Any], id_key: str, organization_id: str) -> Home:
@@ -262,21 +260,29 @@ def _organization_home(organizations: List[Dict[str, Any]], choice: HomeChoice) 
 
 
 def _workspace_home(client: Any, organizations: List[Dict[str, Any]], wanted: str) -> Home:
-    """The workspace ``wanted`` names: looked up in the selected organization,
-    whose list also holds the workspaces shared with the person, then in their
-    other companies."""
-    organization_names = {row.get("organization_id"): row.get("name") for row in organizations}
+    """The workspace ``wanted`` names.
 
-    def search(organization_id: Optional[str]) -> List[Dict[str, Any]]:
+    An id names its workspace in whichever of the person's organizations it
+    is. A name names a workspace the person may work in: one of the selected
+    organization's own first, else one shared with it from another
+    organization or one of the person's other companies.
+    """
+    organization_names = {row.get("organization_id"): row.get("name") for row in organizations}
+    selected_id = next(
+        (row.get("organization_id") for row in organizations if row.get("is_active")), None
+    )
+
+    def listing(organization_id: Optional[str]) -> List[Dict[str, Any]]:
         params = {"organization_id": organization_id} if organization_id else None
-        rows = _rows(
+        return _rows(
             client.api_json("GET", "/api/v1/workspaces/", "listing workspaces", params=params),
             "listing workspaces",
         )
-        return _pick(rows, wanted, "workspace_id", "name")
 
-    found = search(None)
-    if not any(_reachable(row) for row in found):
+    # The selected organization's listing also holds the workspaces shared
+    # with the person from other organizations.
+    rows = listing(None)
+    if not any(row.get("workspace_id") == wanted for row in rows):
         for organization in organizations:
             if (
                 organization.get("is_active")
@@ -284,21 +290,30 @@ def _workspace_home(client: Any, organizations: List[Dict[str, Any]], wanted: st
                 or organization.get("status") == "archived"
             ):
                 continue
-            found += search(str(organization["organization_id"]))
+            rows += listing(str(organization["organization_id"]))
 
+    found = [row for row in rows if row.get("workspace_id") == wanted][:1] or [
+        row for row in rows if _named(row, wanted, "name")
+    ]
     reachable: Dict[str, Dict[str, Any]] = {}
     for row in found:
         if _reachable(row):
             reachable.setdefault(str(row["workspace_id"]), row)
-    if len(reachable) > 1:
+    own = {
+        workspace_id: row
+        for workspace_id, row in reachable.items()
+        if row.get("organization_id") == selected_id
+    }
+    candidates = own or reachable
+    if len(candidates) > 1:
         names = ", ".join(
             f"{row.get('name')} in {organization_names.get(row.get('organization_id')) or row.get('organization_id')} "
             f"({workspace_id})"
-            for workspace_id, row in reachable.items()
+            for workspace_id, row in candidates.items()
         )
         raise _invalid(f"{wanted!r} names more than one workspace: {names}; name one by id")
-    if reachable:
-        row = next(iter(reachable.values()))
+    if candidates:
+        row = next(iter(candidates.values()))
         return _home(WORKSPACE, row, "workspace_id", str(row.get("organization_id") or ""))
     if found:
         raise RemoteError(

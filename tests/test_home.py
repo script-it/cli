@@ -306,6 +306,38 @@ def test_a_name_two_workspaces_share_asks_for_an_id(backend) -> None:
     assert "ws_support" in str(exc.value) and "ws_support_2" in str(exc.value)
 
 
+def test_an_id_in_another_organization_wins_over_a_name_in_the_selected_one(backend) -> None:
+    """A workspace named like another workspace's id does not take its place."""
+    impostor = _workspace(
+        "ws_acme", "ws_legal", "org_acme", {"id": "svc-acme", "access": "operate"}
+    )
+    backend(workspaces={None: [impostor], "org_nw": [LEGAL]})
+    client = _client(home.HomeChoice("workspace", "ws_legal", "--workspace"))
+    assert client.service_account_id == "svc-legal"
+
+
+def test_a_name_is_the_selected_organizations_own_workspace_first(backend) -> None:
+    """A workspace of the same name shared from another organization appears
+    in the selected organization's listing too; the selected one's own wins."""
+    shared = _workspace("ws_nw_support", "Support", "org_nw", {"id": "svc-nw", "access": "operate"})
+    other = _workspace(
+        "ws_nw_support_2", "Support", "org_nw", {"id": "svc-nw2", "access": "operate"}
+    )
+    backend(workspaces={None: [shared, SUPPORT], "org_nw": [shared, other]})
+    client = _client(home.HomeChoice("workspace", "Support", "--workspace"))
+    assert client.service_account_id == "svc-support"
+
+
+def test_a_name_only_elsewhere_still_asks_for_an_id_when_two_share_it(backend) -> None:
+    first = _workspace("ws_nw_a", "Ops", "org_nw", {"id": "svc-a", "access": "operate"})
+    second = _workspace("ws_nw_b", "Ops", "org_nw", {"id": "svc-b", "access": "operate"})
+    backend(workspaces={None: [SUPPORT], "org_nw": [first, second]})
+    with pytest.raises(errors.RemoteError) as exc:
+        _client(home.HomeChoice("workspace", "Ops", "--workspace"))
+    assert exc.value.type == "invalid_argument"
+    assert "ws_nw_a" in str(exc.value) and "ws_nw_b" in str(exc.value)
+
+
 def test_a_workspace_without_shared_sessions_says_so(backend) -> None:
     backend()
     with pytest.raises(errors.RemoteError, match="no workspace sessions") as exc:
