@@ -17,6 +17,21 @@ def isolate_scriptit_config_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolate_service_account_selection(monkeypatch):
+    """Start every test in the person's own account.
+
+    The service account an invocation works as is process-global state set by
+    ``main``, and a developer's shell may name one in the environment.
+    """
+    from scriptit_cli import accounts
+
+    monkeypatch.delenv(accounts.ENV_SERVICE_ACCOUNT, raising=False)
+    accounts.select(None)
+    yield
+    accounts.select(None)
+
+
+@pytest.fixture(autouse=True)
 def reset_output_mode():
     """Return the output layer to human mode between tests.
 

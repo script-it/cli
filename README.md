@@ -262,6 +262,38 @@ SCRIPTIT_SESSION=ses_abc123 scriptit exec -- ls
 
 That is also how an agent harness gives each task its own transcript.
 
+### Workspace and organization sessions
+
+A shared workspace and the organization itself each have their own sessions,
+sandbox, triggers and connections, which belong to the workspace or the
+organization rather than to one person: the app's workspace sessions and
+organization sessions, which its Switch account menu works as. Each is a
+service account. List the ones you can work as, then name one by its id
+before the command to work there with your own login:
+
+```bash
+scriptit auth accounts                                  # your organizations, and the service accounts under each
+scriptit --service-account svc-1234 session new         # work as one
+scriptit --service-account svc-1234 exec -- ls
+```
+
+```text
+Acme (org_9f2c): your own account [selected, working as]
+  Acme (organization sessions)  svc-77a1  operate
+  Support (workspace sessions)  svc-1234  operate
+Personal (org_41d0): your own account
+```
+
+`SCRIPTIT_SERVICE_ACCOUNT=<id>` names one for every command of a process
+instead. Put it before the command: after a command it is refused. Each
+service account keeps its own current session, separate from your own. The
+CLI works as one you may work in (`operate`, a workspace's editors); one you
+may only watch is listed with `watch`, and commands that need its sandbox
+refuse it. A workspace whose sessions nobody has started has no service
+account yet, so it is not listed; its first session in the app starts it.
+`scriptit --service-account svc-1234 auth status` shows what commands would
+run as.
+
 ### Machine-readable output
 
 Add `--json` to any of `auth`, `context`, `fs`, `session`, `sandbox` or
@@ -365,6 +397,7 @@ platform instead of being copied into each CLI release.
 |---|---|
 | `SCRIPTIT_PROFILE` | use a named profile for one invocation |
 | `SCRIPTIT_SESSION` | run in a named session for one invocation |
+| `SCRIPTIT_SERVICE_ACCOUNT` | work as a service account (a workspace's or organization's sessions) by its id, like `--service-account`; `scriptit auth accounts` lists them |
 | `SCRIPTIT_CLIENT` | label the session with the agent driving it (`claude-code`, `codex`, …) |
 | `XDG_CONFIG_HOME` | where credentials and state live (default `~/.config`) |
 

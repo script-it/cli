@@ -10,17 +10,18 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sys
 import time
-from typing import List, Tuple
+from typing import List, NoReturn, Optional, Tuple
 
 import fire
 
-from scriptit_cli import __version__, output, update_check
+from scriptit_cli import __version__, accounts, output, update_check
 from scriptit_cli.analytics import analytics, safe_command
 from scriptit_cli.auth import AuthCommands
 from scriptit_cli.commands import FsCommands, SandboxCommands, SessionCommands, show_context
-from scriptit_cli.output import emit, set_json_mode, warn
+from scriptit_cli.output import emit, fail_with, set_json_mode, warn
 from scriptit_cli.remote import CLIENT_COMMANDS, remote_dispatch_if_applicable, remote_exec
 
 JSON_FLAG = "--json"
@@ -79,6 +80,11 @@ class ScriptIt:
         scriptit context                     # fetch agent instructions
         scriptit session new|use|current|list
         scriptit sandbox status|wake
+
+    Work as workspace or organization sessions (a service account):
+        scriptit auth accounts                 # the accounts you can work as
+        scriptit --service-account <id> ...    # before the command
+        (or SCRIPTIT_SERVICE_ACCOUNT=<id>)
 
     Add --json to any of this client's own commands for machine-readable
     output: stdout becomes one JSON document, everything else goes to stderr.
@@ -146,8 +152,49 @@ def _ensure_json_error(code: int) -> None:
     sys.stdout.write("\n")
 
 
+def _fail_before_the_command(error: accounts.OptionError) -> NoReturn:
+    """Report the service account option set wrong as the command after it
+    reports its own failures: a forwarded verb's or ``exec``'s as one stderr
+    line, since its stdout is the sandbox's, and a client command's by its
+    ``--json``."""
+    rest = error.rest
+    command = rest[0] if rest and not rest[0].startswith("-") else None
+    if command is not None and (command == "exec" or command not in CLIENT_COMMANDS):
+        output.report_error(error.type, str(error), **error.members)
+        sys.exit(output.exit_code_for(error.type))
+    set_json_mode(extract_json_flag(rest)[1])
+    fail_with(error)
+
+
+def _misplaced_option(argv: List[str]) -> Optional[accounts.OptionError]:
+    """``--service-account`` among a client command's own arguments, where it
+    would otherwise run the command as the person: it goes before the
+    command. A forwarded verb's arguments are its own, and anything after
+    ``--`` is payload."""
+    if not argv or argv[0] not in CLIENT_COMMANDS:
+        return None
+    head = argv[: argv.index("--")] if "--" in argv else argv
+    if any(
+        token == accounts.OPTION or token.startswith(f"{accounts.OPTION}=") for token in head[1:]
+    ):
+        return accounts.OptionError(
+            f"{accounts.OPTION} goes before the command: "
+            f"scriptit {accounts.OPTION} <id> {argv[0]} ...",
+            argv,
+        )
+    return None
+
+
 def main() -> None:
-    argv, json_mode = extract_json_flag(sys.argv[1:])
+    try:
+        argv, choice = accounts.extract_options(sys.argv[1:], dict(os.environ))
+    except accounts.OptionError as exc:
+        _fail_before_the_command(exc)
+    misplaced = _misplaced_option(argv)
+    if misplaced is not None:
+        _fail_before_the_command(misplaced)
+    accounts.select(choice)
+    argv, json_mode = extract_json_flag(argv)
     set_json_mode(json_mode)
 
     notice = update_check.check()

@@ -21,8 +21,24 @@ from scriptit_cli.remote import ENV_SESSION, RemoteClient, api_refusal, update_s
 
 
 def _session_urls(client: RemoteClient, session_id: Optional[str]) -> Dict[str, Optional[str]]:
-    session_url = f"{client.app_url}/app/s/{session_id}" if client.app_url and session_id else None
-    return {"session_url": session_url}
+    if not client.app_url or not session_id:
+        return {"session_url": None}
+    # A service account's sessions live under its own prefix in the app.
+    account = f"/a/{client.service_account_id}" if client.service_account_id else ""
+    return {"session_url": f"{client.app_url}/app{account}/s/{session_id}"}
+
+
+def _account_fields(client: RemoteClient) -> Dict[str, Any]:
+    """The service account a result's session belongs to, when the invocation
+    named one."""
+    account = client.service_account
+    return {"service_account": account.describe()} if account is not None else {}
+
+
+def _print_account(client: RemoteClient) -> None:
+    account = client.service_account
+    if account is not None:
+        print(f"as:      {account.label()}; you {account.access}")
 
 
 def _fetch_context_bundle(
@@ -171,11 +187,14 @@ class SessionCommands:
         analytics.track("cli_session_created")
 
         def _human() -> None:
-            print(f"Anchor session: {session_id} (sandbox {sandbox_id})")
+            account = client.service_account
+            where = f" as {account.label()}" if account is not None else ""
+            print(f"Anchor session{where}: {session_id} (sandbox {sandbox_id})")
 
         payload: Dict[str, Any] = {
             "session_id": session_id,
             "sandbox_id": sandbox_id,
+            **_account_fields(client),
         }
         emit(payload, _human)
 
@@ -195,6 +214,7 @@ class SessionCommands:
             print(f"session: {session_id}")
             print(f"sandbox: {sandbox_id}")
             print(f"source:  {_ANCHOR_SOURCES[source]}")
+            _print_account(client)
             if link["session_url"]:
                 print(f"app:     {link['session_url']}")
 
@@ -204,6 +224,7 @@ class SessionCommands:
                 "sandbox_id": sandbox_id,
                 "anchor_source": source,
                 **link,
+                **_account_fields(client),
             },
             _human,
         )

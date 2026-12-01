@@ -415,6 +415,9 @@ def test_agent_context_is_required_unless_context_was_explicitly_disabled() -> N
 
 
 class _FakeClient:
+    service_account = None
+    service_account_id = None
+
     def __init__(self, app_url: str) -> None:
         self.app_url = app_url
         self.state_key = "test"
@@ -631,7 +634,7 @@ def test_session_new_only_creates_the_session(
     class _SessionClient(remote.RemoteClient):
         state_key = "test"
 
-        def __init__(self):
+        def __init__(self, **_):
             pass
 
         @staticmethod
@@ -708,6 +711,9 @@ def test_exec_help_is_local_only_in_the_option_prefix(flag, monkeypatch, capsys)
     calls = []
 
     class Client:
+        def __init__(self, **_):
+            pass
+
         def shell(self, command, **kwargs):
             calls.append(command)
             return "", 0
@@ -1028,7 +1034,7 @@ def test_concurrent_writers_do_not_drop_each_others_profiles(tmp_path) -> None:
 def test_not_logged_in_reports_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
     """The commonest error path there is. It reaches users before anything
     else does, so a NameError here is the first thing a new user would see."""
-    monkeypatch.setattr(remote, "load_credentials", lambda: None)
+    monkeypatch.setattr(remote, "load_credentials", lambda profile=None: None)
     with pytest.raises(errors.RemoteAuthError, match="not logged in"):
         remote.RemoteClient()
 
